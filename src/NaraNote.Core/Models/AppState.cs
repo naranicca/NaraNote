@@ -66,6 +66,7 @@ public sealed class ReminderData
     public bool IsEnabled { get; set; }
     public bool AutoHide { get; set; }
     public DateTimeOffset NextDueUtc { get; set; }
+    public DateTimeOffset? LastTriggeredUtc { get; set; }
     public ReminderRecurrence Recurrence { get; set; }
     public TimeSpan TimeOfDay { get; set; }
     public bool Use24HourFormat { get; set; }

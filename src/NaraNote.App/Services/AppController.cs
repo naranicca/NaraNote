@@ -173,8 +173,12 @@ public sealed class AppController : IDisposable
             Show(note);
             if (_windows.TryGetValue(note.Id, out var window)) window.ActivateForReminder();
             if (note.Reminder.Recurrence == ReminderRecurrence.Once)
-                note.Reminder = new ReminderData { Use24HourFormat = note.Reminder.Use24HourFormat };
-            else NaraNote.Core.Utilities.ReminderSchedule.AdvanceAfterTrigger(note.Reminder, now);
+                note.Reminder = new ReminderData { Use24HourFormat = note.Reminder.Use24HourFormat, LastTriggeredUtc = note.Reminder.NextDueUtc };
+            else
+            {
+                note.Reminder.LastTriggeredUtc = note.Reminder.NextDueUtc;
+                NaraNote.Core.Utilities.ReminderSchedule.AdvanceAfterTrigger(note.Reminder, now);
+            }
             if (_windows.TryGetValue(note.Id, out window)) window.RefreshReminderMenu();
         }
         _ = SaveNowAsync();

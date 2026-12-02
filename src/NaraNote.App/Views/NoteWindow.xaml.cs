@@ -272,33 +272,48 @@ public partial class NoteWindow : Window
     {
         if (_reminderMenuItem is not null)
             _reminderMenuItem.Header = ReminderMenuHeader;
-        ReminderButton.Visibility = _note.Reminder.IsEnabled ? Visibility.Visible : Visibility.Collapsed;
+        ReminderButton.Visibility = IsReminderDisplayActive ? Visibility.Visible : Visibility.Collapsed;
         UpdateReminderCountdown();
     }
+    private bool IsReminderDisplayActive => _note.Reminder.IsEnabled || _reminderAnimationActive;
     private void UpdateReminderCountdown()
     {
         _countdownTimer.Stop();
-        if (!IsVisible || !_note.Reminder.IsEnabled) return;
-        var remaining = _note.Reminder.NextDueUtc - DateTimeOffset.UtcNow;
-        ReminderCountdown.Text = FormatRemainingReminderTime(remaining, compact: true);
-        if (remaining <= TimeSpan.Zero) return;
-        var nextChange = remaining.TotalMinutes >= 1 ? remaining.TotalSeconds % 60 + 0.05 : 1;
+        if (!IsVisible || !IsReminderDisplayActive) return;
+        var (amount, elapsed) = CurrentReminderTiming();
+        ReminderCountdown.Text = FormatReminderTime(amount, elapsed, compact: true);
+        if (!elapsed && amount <= TimeSpan.Zero) return;
+        var seconds = amount.TotalSeconds;
+        var nextChange = seconds >= 60 ? (elapsed ? 60 - seconds % 60 : seconds % 60) + 0.05 : 1;
         _countdownTimer.Interval = TimeSpan.FromSeconds(Math.Min(60, nextChange));
         _countdownTimer.Start();
     }
     private void ReminderButton_ToolTipOpening(object sender, ToolTipEventArgs e)
     {
-        if (!_note.Reminder.IsEnabled) { ReminderButton.ToolTip = null; return; }
-        var remaining = _note.Reminder.NextDueUtc - DateTimeOffset.UtcNow;
-        ReminderButton.ToolTip = FormatRemainingReminderTime(remaining);
+        if (!IsReminderDisplayActive) { ReminderButton.ToolTip = null; return; }
+        var (amount, elapsed) = CurrentReminderTiming();
+        ReminderButton.ToolTip = FormatReminderTime(amount, elapsed);
     }
-    private static string FormatRemainingReminderTime(TimeSpan remaining, bool compact = false)
+    private (TimeSpan Amount, bool Elapsed) CurrentReminderTiming()
     {
-        if (remaining <= TimeSpan.Zero) return UiText.Get("Soon");
-        if (remaining.TotalDays >= 1) return UiText.Format(compact ? "ShortDays" : "RemainingDays", remaining.Days, remaining.Hours, remaining.Minutes);
-        if (remaining.TotalHours >= 1) return UiText.Format(compact ? "ShortHours" : "RemainingHours", remaining.Hours, remaining.Minutes);
-        if (remaining.TotalMinutes >= 1) return UiText.Format(compact ? "ShortMinutes" : "RemainingMinutes", remaining.Minutes);
-        return UiText.Format(compact ? "ShortSeconds" : "RemainingSeconds", (int)Math.Ceiling(remaining.TotalSeconds));
+        var now = DateTimeOffset.UtcNow;
+        var reminder = _note.Reminder;
+        if (reminder.LastTriggeredUtc is { } triggered)
+        {
+            var sinceTrigger = now - triggered;
+            return (sinceTrigger < TimeSpan.Zero ? TimeSpan.Zero : sinceTrigger, true);
+        }
+        return (reminder.NextDueUtc - now, false);
+    }
+    private static string FormatReminderTime(TimeSpan amount, bool elapsed, bool compact = false)
+    {
+        if (!elapsed && amount <= TimeSpan.Zero) return UiText.Get("Soon");
+        var unit = compact ? "Short" : elapsed ? "Elapsed" : "Remaining";
+        var text = amount.TotalDays >= 1 ? UiText.Format(unit + "Days", amount.Days, amount.Hours, amount.Minutes)
+            : amount.TotalHours >= 1 ? UiText.Format(unit + "Hours", amount.Hours, amount.Minutes)
+            : amount.TotalMinutes >= 1 ? UiText.Format(unit + "Minutes", amount.Minutes)
+            : UiText.Format(unit + "Seconds", (int)Math.Ceiling(amount.TotalSeconds));
+        return compact && elapsed ? "+" + text : text;
     }
     public void ActivateForReminder()
     {
@@ -389,6 +404,7 @@ public partial class NoteWindow : Window
         Frame.RenderTransform = Transform.Identity;
         _reminderAnimationActive = false;
         StopReminderSound();
+        RefreshReminderMenu();
         Topmost = _note.IsAlwaysOnTop;
         if (applyAutoHide && _note.Reminder.IsEnabled && _note.Reminder.AutoHide)
             Hide();
@@ -2209,7 +2225,7 @@ public partial class NoteWindow : Window
     private void AddPenMenus(ContextMenu menu)
     {
         var colors = new MenuItem { Header = UiText.Get("PenColor") };
-        foreach (var (name, value) in new[] { (UiText.Get("Black"), Colors.Black), (UiText.Get("DarkGray"), Colors.DarkSlateGray), (UiText.Get("Red"), Colors.Red), (UiText.Get("Blue"), Colors.Blue), (UiText.Get("Green"), Colors.Green), (UiText.Get("Orange"), Colors.Orange), (UiText.Get("Purple"), Colors.Purple) })
+        foreach (var (name, value) in new[] { (UiText.Get("Black"), Color.FromRgb(0x11, 0x11, 0x11)), (UiText.Get("Red"), Color.FromRgb(0xE0, 0x30, 0x1E)), (UiText.Get("Orange"), Color.FromRgb(0xFF, 0x8C, 0x00)), (UiText.Get("Pink"), Color.FromRgb(0xFF, 0x4F, 0xA3)), (UiText.Get("Green"), Color.FromRgb(0x1E, 0x9E, 0x45)), (UiText.Get("Blue"), Color.FromRgb(0x1F, 0x6F, 0xE5)), (UiText.Get("Purple"), Color.FromRgb(0x7B, 0x3F, 0xD6)) })
         {
             var swatch = new System.Windows.Controls.Border { Width = 14, Height = 14, CornerRadius = new CornerRadius(2), BorderBrush = new SolidColorBrush(Color.FromArgb(90, 0, 0, 0)), BorderThickness = new Thickness(1), Background = new SolidColorBrush(value) };
             var item = new MenuItem { Header = name, Icon = swatch, IsCheckable = true, Tag = value };

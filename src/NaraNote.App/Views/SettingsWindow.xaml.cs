@@ -22,7 +22,7 @@ public partial class SettingsWindow : Window
     private readonly Dictionary<Button, string> _colorButtons = [];
     private readonly Dictionary<Button, string> _penColorButtons = [];
     private static readonly string[] Palette = [AppSettings.DefaultNoteColor, "#FFCFF09E", "#FFBDEBFF", "#FFFFC4D8", "#FFFFC27A", "#FFDCC6FF", "#FFF3F3F3"];
-    private static readonly (string NameKey, string Value)[] PenPalette = [("Black", "#FF000000"), ("DarkGray", "#FF2F4F4F"), ("Red", "#FFFF0000"), ("Blue", "#FF0000FF"), ("Green", "#FF008000"), ("Orange", "#FFFFA500"), ("Purple", "#FF800080")];
+    private static readonly (string NameKey, string Value)[] PenPalette = [("Black", "#FF111111"), ("Red", "#FFE0301E"), ("Orange", "#FFFF8C00"), ("Pink", "#FFFF4FA3"), ("Green", "#FF1E9E45"), ("Blue", "#FF1F6FE5"), ("Purple", "#FF7B3FD6")];
     public SettingsWindow(AppSettings settings)
     {
         InitializeComponent();
