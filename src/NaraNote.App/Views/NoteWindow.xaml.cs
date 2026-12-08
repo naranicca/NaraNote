@@ -113,6 +113,7 @@ public partial class NoteWindow : Window
     private bool _observedExportExists;
     private bool _checkingExternalFile;
     private bool _reminderAnimationActive;
+    private bool _reminderPressPending;
     private double _reminderOriginalLeft;
     private SoundPlayer? _reminderSoundPlayer;
     private readonly NoteSearchResults _searchResults = new();
@@ -146,6 +147,8 @@ public partial class NoteWindow : Window
         Editor.Text = note.Text; ApplyAppearance(); RestoreElements(); BuildContextMenu(); RefreshReminderMenu();
         AddHandler(Mouse.PreviewMouseDownEvent, new MouseButtonEventHandler(Reminder_PreviewMouseDown), true);
         AddHandler(Stylus.PreviewStylusDownEvent, new StylusDownEventHandler(Reminder_PreviewStylusDown), true);
+        AddHandler(Mouse.MouseUpEvent, new MouseButtonEventHandler(Reminder_MouseUp), true);
+        AddHandler(Stylus.StylusUpEvent, new StylusEventHandler(Reminder_StylusUp), true);
         PreviewMouseLeftButtonDown += Resize_MouseLeftButtonDown;
         PreviewMouseMove += Resize_MouseMove;
         PreviewMouseLeftButtonUp += Resize_MouseLeftButtonUp;
@@ -411,12 +414,25 @@ public partial class NoteWindow : Window
     }
     private void Reminder_PreviewMouseDown(object sender, MouseButtonEventArgs e)
     {
-        if (_reminderAnimationActive) StopReminderAnimation();
+        if (!_reminderAnimationActive) return;
+        StopReminderAnimation(applyAutoHide: false);
+        _reminderPressPending = true;
     }
     private void Reminder_PreviewStylusDown(object sender, StylusDownEventArgs e)
     {
-        if (_reminderAnimationActive) StopReminderAnimation();
+        if (!_reminderAnimationActive) return;
+        StopReminderAnimation(applyAutoHide: false);
+        _reminderPressPending = true;
     }
+    private void Reminder_MouseUp(object sender, MouseButtonEventArgs e) => FinishReminderPress(moved: false);
+    private void Reminder_StylusUp(object sender, StylusEventArgs e) => FinishReminderPress(moved: false);
+    private void FinishReminderPress(bool moved)
+    {
+        if (!_reminderPressPending) return;
+        _reminderPressPending = false;
+        if (!moved && _note.Reminder.IsEnabled && _note.Reminder.AutoHide) Hide();
+    }
+    private bool HasMovedSince(System.Windows.Point start) => Math.Abs(Left - start.X) > 2 || Math.Abs(Top - start.Y) > 2;
 
     private void Editor_LostKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
     {
@@ -693,7 +709,9 @@ public partial class NoteWindow : Window
     {
         if (e.LeftButton != MouseButtonState.Pressed) return;
         if (e.OriginalSource is DependencyObject source && FindAncestor<Button>(source) is not null) return;
+        var start = new System.Windows.Point(Left, Top);
         DragMove(); e.Handled = true;
+        FinishReminderPress(moved: HasMovedSince(start));
     }
     private void TitleArea_PreviewStylusDown(object sender, StylusDownEventArgs e)
     {
@@ -718,7 +736,9 @@ public partial class NoteWindow : Window
     private void TitleArea_PreviewStylusUp(object sender, StylusEventArgs e)
     {
         if (!_stylusWindowDragActive) return;
+        var moved = HasMovedSince(_stylusWindowDragStartPosition);
         FinishStylusWindowDrag();
+        FinishReminderPress(moved);
         e.Handled = true;
     }
     private void FinishStylusWindowDrag()
