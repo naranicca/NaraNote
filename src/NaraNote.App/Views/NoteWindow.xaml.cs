@@ -1407,7 +1407,7 @@ public partial class NoteWindow : Window
     private void RenderImage(ImageElement element)
     {
         if (!File.Exists(element.StoredFilePath)) return;
-        var image = new Image { Width = element.Width, Height = element.Height, Stretch = Stretch.Uniform, Source = new BitmapImage(new Uri(element.StoredFilePath)), ToolTip = element.Caption };
+        var image = new Image { Width = element.Width, Height = element.Height, Stretch = Stretch.Uniform, Source = new BitmapImage(new Uri(element.StoredFilePath)), ToolTip = string.IsNullOrWhiteSpace(element.Caption) ? null : element.Caption };
         image.Tag = element; image.Cursor = Cursors.SizeAll;
         Canvas.SetLeft(image, element.X); Canvas.SetTop(image, element.Y); Panel.SetZIndex(image, element.ZIndex); ObjectCanvas.Children.Add(image);
         AttachObjectInteraction(image, element); AddImageHandles(image, element);
@@ -1501,6 +1501,12 @@ public partial class NoteWindow : Window
         var saveAs = new MenuItem { Header = $"{UiText.Get("SaveAs")}...", IsEnabled = source is not null && File.Exists(source) };
         saveAs.Click += (_, _) => SaveElementAs(element);
         menu.Items.Add(saveAs);
+        if (element is ImageElement imageElement)
+        {
+            var editCaption = new MenuItem { Header = UiText.Get("EditCaption") };
+            editCaption.Click += (_, _) => { SelectObject(element); BeginCaptionEdit(imageElement); };
+            menu.Items.Add(editCaption);
+        }
         menu.Items.Add(new Separator());
         var delete = new MenuItem { Header = UiText.Get("Delete"), InputGestureText = "Delete" };
         delete.Click += (_, _) => DeleteElement(element);
@@ -1570,11 +1576,24 @@ public partial class NoteWindow : Window
             var resizeCursor = corner is ResizeCorner.TopLeft or ResizeCorner.BottomRight ? Cursors.SizeNWSE : Cursors.SizeNESW;
             var thumb = new Thumb { Width = 10, Height = 10, Background = Brushes.White, BorderBrush = Brushes.DodgerBlue, BorderThickness = new Thickness(1), Cursor = resizeCursor, Tag = (element, corner), Visibility = ReferenceEquals(_selectedElement, element) ? Visibility.Visible : Visibility.Collapsed };
             (double X, double Y, double Width, double Height) start = default;
-            thumb.DragStarted += (_, _) => start = (element.X, element.Y, element.Width, element.Height);
-            thumb.DragDelta += (_, e) =>
+            (double X, double Y, double Width, double Height) startScreen = default; System.Drawing.Point startCursor = default; double startLeft = 0, startTop = 0;
+            thumb.DragStarted += (_, _) =>
             {
-                var r = ImageSizing.Resize(element.X, element.Y, element.Width, element.Height, e.HorizontalChange, e.VerticalChange, corner);
-                element.X = r.X; element.Y = r.Y; element.Width = r.Width; element.Height = r.Height; ConstrainImage(element); image.Width = element.Width; image.Height = element.Height; Canvas.SetLeft(image, element.X); Canvas.SetTop(image, element.Y); PositionHandles(element);
+                start = (element.X, element.Y, element.Width, element.Height);
+                startLeft = Left; startTop = Top; startCursor = System.Windows.Forms.Cursor.Position;
+                var origin = ContentOriginInWindow();
+                startScreen = (startLeft + origin.X + element.X, startTop + origin.Y + element.Y, element.Width, element.Height);
+            };
+            thumb.DragDelta += (_, _) =>
+            {
+                var dpi = VisualTreeHelper.GetDpi(this); var cursor = System.Windows.Forms.Cursor.Position;
+                var r = ImageSizing.Resize(startScreen.X, startScreen.Y, startScreen.Width, startScreen.Height,
+                    (cursor.X - startCursor.X) / dpi.DpiScaleX, (cursor.Y - startCursor.Y) / dpi.DpiScaleY, corner);
+                var captionSpace = string.IsNullOrWhiteSpace(element.Caption) ? 0 : Math.Max(24, Editor.FontSize * 2.5);
+                FitWindowToRect(r.X, r.Y, r.X + r.Width, r.Y + r.Height + captionSpace);
+                var origin = ContentOriginInWindow();
+                element.X = r.X - (Left + origin.X); element.Y = r.Y - (Top + origin.Y); element.Width = r.Width; element.Height = r.Height;
+                image.Width = element.Width; image.Height = element.Height; Canvas.SetLeft(image, element.X); Canvas.SetTop(image, element.Y); PositionHandles(element);
             };
             thumb.DragCompleted += (_, _) =>
             {
@@ -1679,12 +1698,16 @@ public partial class NoteWindow : Window
     private static void SetElementPosition(NoteElement element, double x, double y) { if (element is ImageElement image) { image.X = x; image.Y = y; } else if (element is FileAttachmentElement file) { file.X = x; file.Y = y; } }
     private static void ApplyBounds(ImageElement element, (double X, double Y, double Width, double Height) value) { element.X = value.X; element.Y = value.Y; element.Width = value.Width; element.Height = value.Height; }
     private static void ApplyAttachmentBounds(FileAttachmentElement element, (double X, double Y, double Width, double Height) value) { element.X = value.X; element.Y = value.Y; element.Width = value.Width; element.Height = value.Height; }
-    private void ConstrainImage(ImageElement image)
+    private System.Windows.Point ContentOriginInWindow() => ObjectCanvas.TranslatePoint(new System.Windows.Point(0, 0), this);
+    private void FitWindowToRect(double left, double top, double right, double bottom)
     {
-        var availableWidth = Math.Max(32, Surface.ActualWidth); var availableHeight = Math.Max(32, Surface.ActualHeight);
-        var scale = Math.Min(1, Math.Min(availableWidth / Math.Max(image.Width, 1), availableHeight / Math.Max(image.Height, 1)));
-        image.Width = Math.Max(32, image.Width * scale); image.Height = Math.Max(32, image.Height * scale);
-        image.X = Math.Clamp(image.X, 0, Math.Max(0, Surface.ActualWidth - image.Width)); image.Y = Math.Clamp(image.Y, 0, Math.Max(0, Surface.ActualHeight - image.Height));
+        const double maximumDimension = 2400;
+        const double edgePadding = Grip + 10; // keep corner handles clear of the window-edge resize grip
+        var newLeft = Math.Max(Math.Min(Left, left - edgePadding), Left + Width - maximumDimension);
+        var newTop = Math.Max(Math.Min(Top, top - edgePadding), Top + Height - maximumDimension);
+        var newRight = Math.Min(newLeft + maximumDimension, Math.Max(Left + Width, right + edgePadding));
+        var newBottom = Math.Min(newTop + maximumDimension, Math.Max(Top + Height, bottom + edgePadding));
+        Left = newLeft; Top = newTop; Width = newRight - newLeft; Height = newBottom - newTop;
     }
     private void RestoreElements() { var selected = _selectedElement; ObjectCanvas.Children.Clear(); _selectedVisual = null; foreach (var e in _note.Elements.OrderBy(x => x.ZIndex)) { if (e is ImageElement i) RenderImage(i); else if (e is FileAttachmentElement f) RenderAttachment(f); } if (selected is not null && _note.Elements.Contains(selected)) SelectObject(selected); }
     private void RestoreInk()
