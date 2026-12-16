@@ -144,6 +144,7 @@ public partial class NoteWindow : Window
         };
         Left = note.Left; Top = note.Top; Width = note.Width; Height = note.Height; Topmost = note.IsAlwaysOnTop;
         ApplyPenSettings();
+        InitializeToolbar();
         Editor.Text = note.Text; ApplyAppearance(); RestoreElements(); BuildContextMenu(); RefreshReminderMenu();
         AddHandler(Mouse.PreviewMouseDownEvent, new MouseButtonEventHandler(Reminder_PreviewMouseDown), true);
         AddHandler(Stylus.PreviewStylusDownEvent, new StylusDownEventHandler(Reminder_PreviewStylusDown), true);
@@ -191,7 +192,7 @@ public partial class NoteWindow : Window
         LocationChanged += (_, _) => { if (_reminderAnimationActive) return; _note.Left = Left; _note.Top = Top; TouchLayout(); };
         SizeChanged += (_, _) =>
         {
-            _note.Width = Width; _note.Height = Height; _controller.RememberFileParameterNoteSize(_note); UpdateSearchBarLayout(); UpdateExportPathDisplay(); TouchLayout();
+            _note.Width = Width; _note.Height = Height; _controller.RememberFileParameterNoteSize(_note); UpdateSearchBarLayout(); LayoutToolbar(); UpdateExportPathDisplay(); TouchLayout();
             _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(UpdateInkScrollSpacer));
         };
         Activated += NoteWindow_Activated;
@@ -252,12 +253,14 @@ public partial class NoteWindow : Window
         if (moveCaretToEnd) Editor.CaretOffset = Editor.Text.Length;
         CommandManager.InvalidateRequerySuggested();
     }
-    public void ApplyAppSettings() => ApplyPenSettings();
+    public void ApplyAppSettings()
+    {
+        ApplyPenSettings();
+        ArrangeToolbar();
+    }
     public void ApplyLanguage()
     {
-        NewNoteButton.ToolTip = UiText.Get("NewNote");
-        PinButton.ToolTip = UiText.Get(_note.IsAlwaysOnTop ? "DisableAlwaysOnTop" : "AlwaysOnTop");
-        ReminderButton.ToolTip = UiText.Get("Reminder");
+        RefreshToolLabels();
         SettingsButton.ToolTip = UiText.Get("Menu");
         CloseNoteButton.ToolTip = UiText.Get("CloseNote");
         ExportDirtyIndicator.ToolTip = UiText.Get("DirtyExport");
@@ -275,8 +278,10 @@ public partial class NoteWindow : Window
     {
         if (_reminderMenuItem is not null)
             _reminderMenuItem.Header = ReminderMenuHeader;
-        ReminderButton.Visibility = IsReminderDisplayActive ? Visibility.Visible : Visibility.Collapsed;
+        ReminderCountdown.Visibility = IsReminderDisplayActive ? Visibility.Visible : Visibility.Collapsed;
+        ReminderButton.ToolTip = UiText.Get("Reminder");
         UpdateReminderCountdown();
+        LayoutToolbar();
     }
     private bool IsReminderDisplayActive => _note.Reminder.IsEnabled || _reminderAnimationActive;
     private void UpdateReminderCountdown()
@@ -293,7 +298,7 @@ public partial class NoteWindow : Window
     }
     private void ReminderButton_ToolTipOpening(object sender, ToolTipEventArgs e)
     {
-        if (!IsReminderDisplayActive) { ReminderButton.ToolTip = null; return; }
+        if (!IsReminderDisplayActive) return;
         var (amount, elapsed) = CurrentReminderTiming();
         ReminderButton.ToolTip = FormatReminderTime(amount, elapsed);
     }
@@ -631,8 +636,9 @@ public partial class NoteWindow : Window
         var headerForeground = ColorContrast.UseLightForeground(_note.Color)
             ? new SolidColorBrush(Color.FromArgb(210, 255, 255, 255))
             : new SolidColorBrush(Color.FromArgb(145, 0, 0, 0));
-        headerForeground.Freeze(); NewNoteButton.Foreground = headerForeground; SettingsButton.Foreground = headerForeground; CloseNoteButton.Foreground = headerForeground; ReminderButton.Foreground = headerForeground;
-        PinButton.Foreground = headerForeground;
+        headerForeground.Freeze();
+        foreach (var button in HeaderTools.Children.OfType<Button>()) button.Foreground = headerForeground;
+        SettingsButton.Foreground = CloseNoteButton.Foreground = headerForeground;
         PinButton.Background = Brushes.Transparent;
         PinButton.Opacity = 1;
         PinHeadPath.Fill = _note.IsAlwaysOnTop ? headerForeground : Brushes.Transparent;
@@ -856,7 +862,7 @@ public partial class NoteWindow : Window
     {
         if (InputHitTest(point) is not DependencyObject hit) return false;
         var button = FindAncestor<Button>(hit);
-        return ReferenceEquals(button, NewNoteButton) || ReferenceEquals(button, PinButton) || ReferenceEquals(button, ReminderButton) || ReferenceEquals(button, SettingsButton) || ReferenceEquals(button, CloseNoteButton);
+        return button is not null && TitleArea.IsAncestorOf(button);
     }
     private int GetResizeEdge(System.Windows.Point point)
     {
@@ -2208,7 +2214,7 @@ public partial class NoteWindow : Window
     }
     private string CompactExportPath(string path)
     {
-        var availableWidth = Math.Max(40, ActualWidth - 132 - (_note.IsExportDirty ? 12 : 0));
+        var availableWidth = Math.Max(16, ActualWidth - 74 - HeaderTools.ActualWidth - (_note.IsExportDirty ? 12 : 0));
         bool Fits(string value)
         {
             var formatted = new FormattedText(value, System.Globalization.CultureInfo.CurrentUICulture,
@@ -2246,6 +2252,12 @@ public partial class NoteWindow : Window
     private void AddNoteColorMenu(ContextMenu menu)
     {
         var colorMenu = new MenuItem { Header = UiText.Get("NoteColor") };
+        PopulateNoteColors(colorMenu);
+        colorMenu.SubmenuOpened += (_, _) => UpdateNoteColorChecks(colorMenu);
+        menu.Items.Insert(0, colorMenu); menu.Items.Insert(1, new Separator());
+    }
+    private void PopulateNoteColors(ItemsControl colorMenu)
+    {
         var presets = new[]
         {
             (UiText.Get("Yellow"), AppSettings.DefaultNoteColor), (UiText.Get("LightGreen"), "#FFCFF09E"), (UiText.Get("SkyBlue"), "#FFBDEBFF"),
@@ -2258,22 +2270,25 @@ public partial class NoteWindow : Window
             item.Click += (_, _) => { _vm.Color = value; UpdateNoteColorChecks(colorMenu); };
             colorMenu.Items.Add(item);
         }
-        colorMenu.SubmenuOpened += (_, _) => UpdateNoteColorChecks(colorMenu);
-        menu.Items.Insert(0, colorMenu); menu.Items.Insert(1, new Separator());
+        UpdateNoteColorChecks(colorMenu);
     }
-    private void UpdateNoteColorChecks(MenuItem colorMenu)
+    private void UpdateNoteColorChecks(ItemsControl colorMenu)
     {
         foreach (var item in colorMenu.Items.OfType<MenuItem>()) item.IsChecked = string.Equals(item.Tag as string, _note.Color, StringComparison.OrdinalIgnoreCase);
+    }
+    private void PopulatePenColors(ItemsControl colors)
+    {
+        foreach (var (name, value) in new[] { (UiText.Get("Black"), Color.FromRgb(0x11, 0x11, 0x11)), (UiText.Get("Red"), Color.FromRgb(0xE0, 0x30, 0x1E)), (UiText.Get("Orange"), Color.FromRgb(0xFF, 0x8C, 0x00)), (UiText.Get("Pink"), Color.FromRgb(0xFF, 0x4F, 0xA3)), (UiText.Get("Green"), Color.FromRgb(0x1E, 0x9E, 0x45)), (UiText.Get("Blue"), Color.FromRgb(0x1F, 0x6F, 0xE5)), (UiText.Get("Purple"), Color.FromRgb(0x7B, 0x3F, 0xD6)) })
+        {
+            var swatch = new System.Windows.Controls.Border { Width = 14, Height = 14, CornerRadius = new CornerRadius(2), BorderBrush = new SolidColorBrush(Color.FromArgb(90, 0, 0, 0)), BorderThickness = new Thickness(1), Background = new SolidColorBrush(value) };
+            var item = new MenuItem { Header = name, Icon = swatch, IsCheckable = true, Tag = value, IsChecked = Ink.DefaultDrawingAttributes.Color == value };
+            item.Click += (_, _) => { Ink.DefaultDrawingAttributes.Color = value; Highlighter.DefaultDrawingAttributes.Color = MakeHighlighterColor(value); _controller.State.Settings.DefaultPenColor = value.ToString(); _controller.ScheduleSave(); foreach (MenuItem sibling in colors.Items) sibling.IsChecked = ReferenceEquals(sibling, item); }; colors.Items.Add(item);
+        }
     }
     private void AddPenMenus(ContextMenu menu)
     {
         var colors = new MenuItem { Header = UiText.Get("PenColor") };
-        foreach (var (name, value) in new[] { (UiText.Get("Black"), Color.FromRgb(0x11, 0x11, 0x11)), (UiText.Get("Red"), Color.FromRgb(0xE0, 0x30, 0x1E)), (UiText.Get("Orange"), Color.FromRgb(0xFF, 0x8C, 0x00)), (UiText.Get("Pink"), Color.FromRgb(0xFF, 0x4F, 0xA3)), (UiText.Get("Green"), Color.FromRgb(0x1E, 0x9E, 0x45)), (UiText.Get("Blue"), Color.FromRgb(0x1F, 0x6F, 0xE5)), (UiText.Get("Purple"), Color.FromRgb(0x7B, 0x3F, 0xD6)) })
-        {
-            var swatch = new System.Windows.Controls.Border { Width = 14, Height = 14, CornerRadius = new CornerRadius(2), BorderBrush = new SolidColorBrush(Color.FromArgb(90, 0, 0, 0)), BorderThickness = new Thickness(1), Background = new SolidColorBrush(value) };
-            var item = new MenuItem { Header = name, Icon = swatch, IsCheckable = true, Tag = value };
-            item.Click += (_, _) => { Ink.DefaultDrawingAttributes.Color = value; Highlighter.DefaultDrawingAttributes.Color = MakeHighlighterColor(value); _controller.State.Settings.DefaultPenColor = value.ToString(); _controller.ScheduleSave(); foreach (MenuItem sibling in colors.Items) sibling.IsChecked = ReferenceEquals(sibling, item); }; colors.Items.Add(item);
-        }
+        PopulatePenColors(colors);
         colors.SubmenuOpened += (_, _) => { foreach (MenuItem item in colors.Items) item.IsChecked = item.Tag is Color value && Ink.DefaultDrawingAttributes.Color == value; };
         var widths = new MenuItem { Header = UiText.Get("PenThickness") };
         foreach (var (name, value) in new[] { (UiText.Get("VeryThin"), 1d), (UiText.Get("Thin"), 2d), (UiText.Get("Normal"), DefaultPenThickness), (UiText.Get("Thick"), 6d), (UiText.Get("VeryThick"), 10d) })

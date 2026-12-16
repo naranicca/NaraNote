@@ -98,19 +98,20 @@
   <Grid>
    <Grid.RowDefinitions><RowDefinition Height="30"/><RowDefinition Height="*"/></Grid.RowDefinitions>
    <Grid x:Name="TitleArea" Grid.Row="0" Background="Transparent" MouseLeftButtonDown="TitleArea_MouseLeftButtonDown">
-    <Grid.ColumnDefinitions><ColumnDefinition Width="58"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="60"/></Grid.ColumnDefinitions>
-    <Grid Grid.Column="2" Margin="4,0" VerticalAlignment="Center">
+    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="60"/></Grid.ColumnDefinitions>
+    <Grid Grid.Column="1" Margin="4,0" VerticalAlignment="Center">
      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
      <TextBlock x:Name="ExportPathTextBlock" Grid.Column="0" HorizontalAlignment="Center" TextAlignment="Center" TextTrimming="CharacterEllipsis" FontSize="12" Opacity="0.72"/>
      <TextBlock x:Name="ExportDirtyIndicator" Grid.Column="1" Margin="4,0,0,0" VerticalAlignment="Center" Text="●" FontSize="8" FontWeight="SemiBold" Opacity="0.82" Visibility="Collapsed" ToolTip="{loc:Loc DirtyExport}"/>
     </Grid>
-    <Button x:Name="NewNoteButton" Style="{StaticResource HeaderButtonStyle}" HorizontalAlignment="Left" Margin="6,0,0,0" ToolTip="{loc:Loc NewNote}" Click="New_Click">
+    <StackPanel x:Name="HeaderTools" Orientation="Horizontal" Margin="6,0,0,0">
+    <Button x:Name="NewNoteButton" Tag="NewNote" Style="{StaticResource HeaderButtonStyle}" Click="New_Click">
      <Viewbox Width="16" Height="16"><Canvas Width="18" Height="18">
       <Line X1="9" Y1="3.5" X2="9" Y2="14.5" Style="{StaticResource HeaderIconLineStyle}"/>
       <Line X1="3.5" Y1="9" X2="14.5" Y2="9" Style="{StaticResource HeaderIconLineStyle}"/>
      </Canvas></Viewbox>
     </Button>
-    <Button x:Name="PinButton" Style="{StaticResource HeaderButtonStyle}" HorizontalAlignment="Left" Margin="30,0,0,0" ToolTip="{loc:Loc AlwaysOnTop}" Click="Pin_Click">
+    <Button x:Name="PinButton" Tag="AlwaysOnTop" Style="{StaticResource HeaderButtonStyle}" Click="Pin_Click">
      <Viewbox x:Name="PinIconViewbox" Width="16" Height="16" Stretch="Uniform" RenderTransformOrigin="0.5,0.5">
       <Canvas Width="18" Height="18">
        <Path x:Name="PinHeadPath" Data="M6,3 L12,3 L11,7 L13,10 L5,10 L7,7 Z"
@@ -120,7 +121,7 @@
       </Canvas>
      </Viewbox>
     </Button>
-    <Button x:Name="ReminderButton" Grid.Column="1" Style="{StaticResource HeaderButtonStyle}" Width="Auto" Padding="2,0" Visibility="Collapsed" ToolTip="{loc:Loc Reminder}" ToolTipOpening="ReminderButton_ToolTipOpening" Click="Reminder_Click">
+    <Button x:Name="ReminderButton" Tag="Reminder" Style="{StaticResource HeaderButtonStyle}" Width="Auto" MinWidth="28" MaxWidth="94" Padding="2,0" ToolTip="{loc:Loc Reminder}" ToolTipOpening="ReminderButton_ToolTipOpening" Click="Reminder_Click">
      <StackPanel Orientation="Horizontal">
      <Viewbox Width="14" Height="14" Stretch="Uniform"><Canvas Width="18" Height="18">
       <Path Data="M 9,2.2 C 6.2,2.2 4.5,4.5 4.5,7.3 L 4.5,10.1 C 4.5,11.2 4,12.2 3.1,13 L 2.5,13.6 L 15.5,13.6 L 14.9,13 C 14,12.2 13.5,11.2 13.5,10.1 L 13.5,7.3 C 13.5,4.5 11.8,2.2 9,2.2 Z"
@@ -133,7 +134,12 @@
       <TextBlock x:Name="ReminderCountdown" FontSize="11" Margin="3,0,2,0" VerticalAlignment="Center"/>
      </StackPanel>
     </Button>
-    <StackPanel Grid.Column="3" Orientation="Horizontal" HorizontalAlignment="Right">
+    <Button x:Name="MoreToolsButton" Style="{StaticResource HeaderButtonStyle}" ToolTip="{loc:Loc MoreTools}" Click="MoreTools_Click" Visibility="Collapsed">
+     <Path Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="3"
+           StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M0,0 h0.1 M5,0 h0.1 M10,0 h0.1"/>
+    </Button>
+    </StackPanel>
+    <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right">
      <Button x:Name="SettingsButton" Style="{StaticResource HeaderButtonStyle}" ToolTip="{loc:Loc Menu}" Click="Menu_Click">
       <Viewbox Width="16" Height="16" Stretch="Uniform">
        <Canvas Width="18" Height="18">

@@ -66,11 +66,12 @@
 
  <Grid Margin="22,18,22,20">
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-  <StackPanel Grid.Row="0" Margin="2,0,0,14">
-   <TextBlock Text="{loc:Loc Settings}" Style="{StaticResource DialogTitleStyle}"/>
-  </StackPanel>
+  <DockPanel Margin="2,0,0,14">
+   <Button DockPanel.Dock="Right" x:Name="ToolbarPageButton" Content="{loc:Loc NoteToolbar}" MinWidth="104" Click="ToolbarPage_Click"/>
+   <TextBlock x:Name="PageTitle" Text="{loc:Loc Settings}" Style="{StaticResource DialogTitleStyle}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+  </DockPanel>
 
-  <Border Grid.Row="1" Style="{StaticResource DialogCardStyle}">
+  <Border x:Name="NoteSettingsCard" Grid.Row="1" Style="{StaticResource DialogCardStyle}">
    <StackPanel>
     <TextBlock Text="{loc:Loc NewNote}" Style="{StaticResource DialogSectionLabelStyle}" Margin="0,0,0,12"/>
     <TextBlock Text="{loc:Loc Font}" FontWeight="SemiBold" Margin="0,0,0,7"/>
@@ -90,7 +91,7 @@
    </StackPanel>
   </Border>
 
-  <Border Grid.Row="2" Style="{StaticResource DialogCardStyle}" Margin="0,10,0,0">
+  <Border x:Name="GeneralSettingsCard" Grid.Row="2" Style="{StaticResource DialogCardStyle}" Margin="0,10,0,0">
    <StackPanel>
     <TextBlock Text="{loc:Loc GeneralSettings}" Style="{StaticResource DialogSectionLabelStyle}" Margin="0,0,0,12"/>
     <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="184"/></Grid.ColumnDefinitions>
@@ -124,6 +125,26 @@
    </StackPanel>
   </Border>
 
+  <StackPanel x:Name="ToolbarPage" Grid.Row="1" Visibility="Collapsed">
+   <Border Background="#FFF3A6" CornerRadius="8" Padding="8,7">
+    <DockPanel>
+     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+      <Path Data="M1,3 H15 M1,8 H15 M1,13 H15" Stroke="#99000000" StrokeThickness="1.8" Width="16" Height="16" Margin="6"/>
+      <Path Data="M3,3 L13,13 M3,13 L13,3" Stroke="#99000000" StrokeThickness="1.8" Width="16" Height="16" Margin="6"/>
+     </StackPanel>
+     <StackPanel x:Name="ToolbarPreview" Orientation="Horizontal" TextElement.Foreground="#99000000"/>
+    </DockPanel>
+   </Border>
+   <Border Style="{StaticResource DialogCardStyle}" Margin="0,10,0,0">
+    <StackPanel>
+     <TextBlock Text="{loc:Loc ToolbarOrder}" Style="{StaticResource DialogSectionLabelStyle}" TextWrapping="Wrap" Margin="0,0,0,8"/>
+     <StackPanel x:Name="ToolbarRows" Background="Transparent"
+                 PreviewMouseMove="ToolbarRows_MouseMove" PreviewMouseLeftButtonUp="ToolbarRows_MouseUp"
+                 PreviewStylusMove="ToolbarRows_StylusMove" PreviewStylusUp="ToolbarRows_StylusUp"
+                 LostMouseCapture="ToolbarRows_LostMouseCapture" LostStylusCapture="ToolbarRows_LostStylusCapture"/>
+    </StackPanel>
+   </Border>
+  </StackPanel>
   <Grid Grid.Row="3" Margin="0,18,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
    <Button Grid.Column="1" Content="{loc:Loc Ok}" Style="{StaticResource PrimaryButtonStyle}" IsDefault="True" Click="Ok_Click"/>
   </Grid>

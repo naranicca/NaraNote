@@ -73,6 +73,11 @@ public static class UiText
 
     static UiText()
     {
+        Add("ko", ("NoteToolbar","노트 도구 모음"), ("ToolbarOrder","왼쪽 손잡이를 위아래로 끌어 순서를 바꾸세요."), ("MoreTools","도구 더 보기"));
+        Add("en", ("NoteToolbar","Note toolbar"), ("ToolbarOrder","Drag the handles on the left to reorder tools."), ("MoreTools","More tools"));
+        Add("fr", ("NoteToolbar","Barre d’outils"), ("ToolbarOrder","Faites glisser les poignées à gauche pour réorganiser les outils."), ("MoreTools","Autres outils"));
+        Add("es", ("NoteToolbar","Barra de herramientas"), ("ToolbarOrder","Arrastra los controles de la izquierda para reordenar las herramientas."), ("MoreTools","Más herramientas"));
+        Add("vi", ("NoteToolbar","Thanh công cụ"), ("ToolbarOrder","Kéo tay nắm bên trái để sắp xếp các công cụ."), ("MoreTools","Công cụ khác"));
         Add("en", ("SearchNotes","Search all notes"), ("SearchHitCount","Matches: {0}"), ("UntitledNote","Untitled note"),
             ("SearchNotesPrompt","Type a word to find it in open and hidden notes."), ("SearchingNotes","Searching…"),
             ("Replace","Replace"), ("ReplaceWith","Replace with"), ("ReplaceAll","Replace all"),

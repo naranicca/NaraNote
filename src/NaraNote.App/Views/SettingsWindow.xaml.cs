@@ -28,6 +28,7 @@ public partial class SettingsWindow : Window
         InitializeComponent();
         if (UiText.Language != "ko") Width = 460;
         _settings = settings; _color = settings.DefaultColor; _penColor = settings.DefaultPenColor;
+        InitializeToolbarEditor();
         foreach (var (label, value) in new[]
         {
             (UiText.Get("SystemDefault"), "system"), ("English", "en"), ("Français", "fr"),
@@ -161,6 +162,7 @@ public partial class SettingsWindow : Window
         _settings.DefaultColor = _color;
         _settings.DefaultPenColor = _penColor;
         _settings.DefaultPenThickness = PenThicknessSlider.Value;
+        _settings.ToolbarItems = SelectedToolbarItems().ToList();
         _settings.ReminderSoundPath = alarmSoundPath;
         _settings.Language = (LanguageBox.SelectedItem as ComboBoxItem)?.Tag as string ?? "system";
         UiText.SetLanguage(_settings.Language);

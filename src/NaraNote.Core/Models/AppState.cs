@@ -23,6 +23,7 @@ public sealed class AppSettings
     public double FileParameterNoteHeight { get; set; } = 320;
     public string ReminderSoundPath { get; set; } = DefaultReminderSoundPath;
     public string Language { get; set; } = "system";
+    public List<string> ToolbarItems { get; set; } = ["NewNote", "AlwaysOnTop"];
     public bool UseGlobalHotKeys { get; set; } = true;
     public bool UseNewNoteHotKey { get; set; } = true;
     public bool UseToggleNotesHotKey { get; set; } = true;
