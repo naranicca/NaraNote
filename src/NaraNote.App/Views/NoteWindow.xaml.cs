@@ -89,6 +89,8 @@ public partial class NoteWindow : Window
     private System.Windows.Point _stylusWindowDragStartScreen;
     private System.Windows.Point _stylusWindowDragStartPosition;
     private int _resizeEdge;
+    private int _hoverResizeEdge;
+    private const double CornerGrip = 16, PenDownEdgeTolerance = 14;
     private System.Drawing.Point _resizeStartCursor;
     private System.Windows.Point _stylusResizeStartScreen;
     private Rect _resizeStartBounds;
@@ -153,22 +155,26 @@ public partial class NoteWindow : Window
         PreviewMouseLeftButtonDown += Resize_MouseLeftButtonDown;
         PreviewMouseMove += Resize_MouseMove;
         PreviewMouseLeftButtonUp += Resize_MouseLeftButtonUp;
+        PreviewMouseDown += Pen_SwallowPromotedMouse;
+        PreviewMouseMove += Pen_SwallowPromotedMouse;
+        PreviewMouseUp += Pen_SwallowPromotedMouse;
         TitleArea.PreviewStylusDown += TitleArea_PreviewStylusDown;
         TitleArea.PreviewStylusMove += TitleArea_PreviewStylusMove;
         TitleArea.PreviewStylusUp += TitleArea_PreviewStylusUp;
         AddHandler(Stylus.PreviewStylusDownEvent, new StylusDownEventHandler(Resize_PreviewStylusDown), true);
         AddHandler(Stylus.PreviewStylusMoveEvent, new StylusEventHandler(Resize_PreviewStylusMove), true);
+        AddHandler(Stylus.PreviewStylusInAirMoveEvent, new StylusEventHandler(Resize_PreviewStylusInAirMove), true);
+        LostStylusCapture += (_, e) =>
+        {
+            if (_stylusResizeActive && ReferenceEquals(e.OriginalSource, this)) FinishResize();
+        }
         AddHandler(Stylus.PreviewStylusUpEvent, new StylusEventHandler(Resize_PreviewStylusUp), true);
         Surface.PreviewMouseLeftButtonDown += Surface_PreviewMouseLeftButtonDown;
-        Ink.PreviewStylusDown += (_, _) => _inkInputActive = Ink.EditingMode == InkCanvasEditingMode.Ink;
-        Ink.PreviewStylusMove += (_, e) => { if (_inkInputActive) AutoExpandForInk(e.GetPosition(Surface)); };
-        Ink.PreviewStylusUp += (_, _) => _inkInputActive = false;
+        InitializeInkInput();
         Ink.PreviewMouseLeftButtonDown += (_, _) => _inkInputActive = Ink.EditingMode == InkCanvasEditingMode.Ink;
         Ink.PreviewMouseMove += (_, e) => { if (_inkInputActive && e.LeftButton == MouseButtonState.Pressed) AutoExpandForInk(e.GetPosition(Surface)); };
         Ink.PreviewMouseLeftButtonUp += (_, _) => _inkInputActive = false;
         Ink.StrokeErasing += Ink_StrokeErasing;
-        Highlighter.PreviewStylusDown += (_, _) => _inkInputActive = Highlighter.EditingMode == InkCanvasEditingMode.Ink;
-        Highlighter.PreviewStylusUp += (_, _) => _inkInputActive = false;
         Highlighter.PreviewMouseLeftButtonDown += (_, _) => _inkInputActive = Highlighter.EditingMode == InkCanvasEditingMode.Ink;
         Highlighter.PreviewMouseLeftButtonUp += (_, _) => _inkInputActive = false;
         Highlighter.StrokeErasing += Highlighter_StrokeErasing;
@@ -177,7 +183,6 @@ public partial class NoteWindow : Window
         Editor.TextArea.TextView.ElementGenerators.Add(new ImeCompositionSpacerGenerator(() => _imeCompositionActive ? Editor.CaretOffset : -1, () => _imeCompositionWidth));
         Ink.Strokes.StrokesChanged += (_, _) => UpdateInkScrollSpacer();
         Highlighter.Strokes.StrokesChanged += (_, _) => UpdateInkScrollSpacer();
-        Ink.AddHandler(Stylus.PreviewStylusDownEvent, new StylusDownEventHandler(Ink_PreviewStylusDownForObjectSelection), true);
         Ink.AddHandler(Stylus.PreviewStylusMoveEvent, new StylusEventHandler(Ink_PreviewStylusMoveForObjectDrag), true);
         Ink.AddHandler(Stylus.PreviewStylusUpEvent, new StylusEventHandler(Ink_PreviewStylusUpForObjectDrag), true);
         Ink.AddHandler(Mouse.PreviewMouseDownEvent, new MouseButtonEventHandler(Ink_PreviewMouseDownForObjectSelection), true);
@@ -185,7 +190,7 @@ public partial class NoteWindow : Window
         Ink.AddHandler(Mouse.PreviewMouseUpEvent, new MouseButtonEventHandler(Ink_PreviewMouseUpForObjectDrag), true);
         Ink.AddHandler(Mouse.PreviewMouseDownEvent, new MouseButtonEventHandler(Ink_PreviewMouseDownForStraightLine), true);
         Ink.PreviewMouseMove += (_, _) => UpdateShiftLineCursor();
-        MouseLeave += (_, _) => { if (_resizeEdge == 0) Mouse.OverrideCursor = null; };
+        MouseLeave += (_, _) => { if (_resizeEdge == 0) { Mouse.OverrideCursor = null; _hoverResizeEdge = 0; } };
         AddHandler(DragDrop.PreviewDragEnterEvent, new System.Windows.DragEventHandler(Surface_DragOver), true);
         AddHandler(DragDrop.PreviewDragOverEvent, new System.Windows.DragEventHandler(Surface_DragOver), true);
         AddHandler(DragDrop.PreviewDropEvent, new System.Windows.DragEventHandler(Surface_Drop), true);
@@ -200,6 +205,7 @@ public partial class NoteWindow : Window
         PreviewKeyUp += Window_PreviewKeyUp;
         Deactivated += (_, _) =>
         {
+            FinishSurfaceInk();
             ResetShiftLineMode(); FinishStylusWindowDrag(); CancelInkObjectDrag(); CancelStylusTextScroll();
         };
         RememberExportFileVersion();
@@ -417,13 +423,9 @@ public partial class NoteWindow : Window
         if (applyAutoHide && _note.Reminder.IsEnabled && _note.Reminder.AutoHide)
             Hide();
     }
-    private void Reminder_PreviewMouseDown(object sender, MouseButtonEventArgs e)
-    {
-        if (!_reminderAnimationActive) return;
-        StopReminderAnimation(applyAutoHide: false);
-        _reminderPressPending = true;
-    }
-    private void Reminder_PreviewStylusDown(object sender, StylusDownEventArgs e)
+    private void Reminder_PreviewMouseDown(object sender, MouseButtonEventArgs e) => BeginReminderPress();
+    private void Reminder_PreviewStylusDown(object sender, StylusDownEventArgs e) => BeginReminderPress();
+    private void BeginReminderPress()
     {
         if (!_reminderAnimationActive) return;
         StopReminderAnimation(applyAutoHide: false);
@@ -499,7 +501,11 @@ public partial class NoteWindow : Window
         if (Mouse.Captured is not null) Mouse.Capture(null);
         Editor.TextArea.ClearSelection();
         BeginTextScrollInertia(_stylusScrollVelocity);
-        e.Handled = true;
+        FinishReminderPress(moved: true);
+        // Do not set e.Handled on a pen PreviewStylusUp. On the WM_POINTER stylus stack (EnablePointerSupport), WPF's
+        // PointerLogic.PromoPreviewToMain reads PointerStylusDevice.TouchDevice, which is null for a pen, whenever
+        // PreviewStylusUp is handled, and throws NullReferenceException. Every pen-up handler in this window follows
+        // this rule; the MouseUp that WPF then promotes finds the drag already finished and does nothing.
     }
     private void CancelStylusTextScroll()
     {
@@ -705,10 +711,15 @@ public partial class NoteWindow : Window
     }
     protected override void OnClosed(EventArgs e)
     {
+        FinishSurfaceInk();
         _countdownTimer.Stop();
         StopTextScrollInertia();
         EndImeComposition();
-        if (_imeHwndSource is not null) _imeHwndSource.RemoveHook(ImeWndProc);
+        if (_imeHwndSource is not null)
+        {
+            _imeHwndSource.RemoveHook(ImeWndProc);
+            _imeHwndSource.RemoveHook(InkPointerWndProc);
+        }
         PersistInk(); _controller.Closed(_note); base.OnClosed(e);
     }
     private void TitleArea_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -745,7 +756,7 @@ public partial class NoteWindow : Window
         var moved = HasMovedSince(_stylusWindowDragStartPosition);
         FinishStylusWindowDrag();
         FinishReminderPress(moved);
-        e.Handled = true;
+        //e.Handled stays false: see Editor_PreviewStylusUp.
     }
     private void FinishStylusWindowDrag()
     {
@@ -759,8 +770,15 @@ public partial class NoteWindow : Window
         for (var current = source; current is not null; current = VisualTreeHelper.GetParent(current)) if (current is T match) return match;
         return null;
     }
+    private bool PenGestureActive => _stylusResizeActive || _stylusWindowDragActive || _inkObjectDragActive || _stylusTextScrolling;
+    private void Pen_SwallowPromotedMouse(object sender, MouseEventArgs e)
+    {
+        if (e.StylusDevice is not null && PenGestureActive) e.Handled = true;
+    }
+    private bool IsPenDrivenMouseEvent(MouseEventArgs e) => _stylusResizeActive || e.StylusDevice is not null;
     private void Resize_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
+        if (IsPenDrivenMouseEvent(e)) return;
         if (IsPointerOverHeaderButton(e.GetPosition(this))) return;
         var edge = GetInteractiveResizeEdge(e.GetPosition(this));
         if (edge == 0) return;
@@ -774,6 +792,7 @@ public partial class NoteWindow : Window
             if (IsPointerOverHeaderButton(e.GetPosition(this))) { Mouse.OverrideCursor = null; return; }
             Mouse.OverrideCursor = CursorForEdge(GetInteractiveResizeEdge(e.GetPosition(this))); return;
         }
+        if (IsPenDrivenMouseEvent(e)) return;
         if (e.LeftButton != MouseButtonState.Pressed) { FinishResize(); return; }
         var current = System.Windows.Forms.Cursor.Position; var dpi = VisualTreeHelper.GetDpi(this);
         var dx = (current.X - _resizeStartCursor.X) / dpi.DpiScaleX; var dy = (current.Y - _resizeStartCursor.Y) / dpi.DpiScaleY;
@@ -782,10 +801,15 @@ public partial class NoteWindow : Window
     }
     private void Resize_PreviewStylusDown(object sender, StylusDownEventArgs e)
     {
-        var edge = GetInteractiveResizeEdge(e.GetPosition(this));
-        if (edge == 0 || IsPointerOverHeaderButton(e.GetPosition(this))) return;
+        if (_stylusResizeActive) FinishResize(restoreInkNow: true);
+        var point = e.GetPosition(this);
+        if (IsPointerOverHeaderButton(point)) return;
+        var edge = GetPenResizeEdge(point);
+        if (edge == 0) return;
+        FinishSurfaceInk();
+        if (!e.StylusDevice.Capture(this, CaptureMode.SubTree)) return;
         _resizeEdge = edge;
-        _stylusResizeStartScreen = PointToScreen(e.GetPosition(this));
+        _stylusResizeStartScreen = PointToScreen(point);
         _resizeStartBounds = new Rect(Left, Top, Width, Height);
         _stylusResizeActive = true;
         _inkModeBeforeStylusResize = Ink.EditingMode;
@@ -798,27 +822,35 @@ public partial class NoteWindow : Window
         Highlighter.IsHitTestVisible = false;
         _inkInputActive = false;
         ResetShiftLineMode();
-        Stylus.Capture(this, CaptureMode.SubTree);
         e.Handled = true;
+    }
+    private int GetPenResizeEdge(System.Windows.Point point)
+    {
+        var edge = GetInteractiveResizeEdge(point);
+        if (edge == 0 && _hoverResizeEdge != 0 && GetInteractiveResizeEdge(point, PenDownEdgeTolerance) == _hoverResizeEdge)
+            return _hoverResizeEdge;
+        return edge;
+    }
+    private void Resize_PreviewStylusInAirMove(object sender, StylusEventArgs e)
+    {
+        if (_resizeEdge != 0) return;
+        var point = e.GetPosition(tihs);
+        _hoverResizeEdge = IsPointOverHeaderButton(point) ? e : GetInteractiveResize(point);
+        Mouse.OverrideCuroso = CursorForEdge(_hoverResizeEdge);
     }
     private void Resize_PreviewStylusMove(object sender, StylusEventArgs e)
     {
-        if (_resizeEdge == 0)
-        {
-            var point = e.GetPosition(this);
-            Mouse.OverrideCursor = IsPointerOverHeaderButton(point) ? null : CursorForEdge(GetInteractiveResizeEdge(point));
-            return;
-        }
-        if (!ReferenceEquals(Stylus.Captured, this)) return;
+        if (!_stylusResizeActive || !ReferenceEquals(Stylus.Captured, this) return;
         ApplyStylusResizePosition(e);
         e.Handled = true;
     }
     private void Resize_PreviewStylusUp(object sender, StylusEventArgs e)
     {
-        if (_resizeEdge == 0 || !ReferenceEquals(Stylus.Captured, this)) return;
-        ApplyStylusResizePosition(e);
+        if (!_stylusResizeActive) return;
+        if (ReferenceEquals(Stylus.Captured, this)) ApplyStylusResizePosition(e);
         FinishResize();
-        e.Handled = true;
+        FinishReminderPress(moved: true);
+        //e.Handled stays false: see Editor_PreviewStylusUp.
     }
     private void ApplyStylusResizePosition(StylusEventArgs e)
     {
@@ -835,8 +867,8 @@ public partial class NoteWindow : Window
         if ((_resizeEdge & 8) != 0) height = Math.Max(MinHeight, _resizeStartBounds.Height + dy);
         Left = left; Top = top; Width = width; Height = height;
     }
-    private void Resize_MouseLeftButtonUp(object sender, MouseButtonEventArgs e) { if (_resizeEdge != 0) { FinishResize(); e.Handled = true; } }
-    private void FinishResize()
+    private void Resize_MouseLeftButtonUp(object sender, MouseButtonEventArgs e) { if (_resizeEdge != 0 && !IsPenDrivenMouseEvent(e)) { FinishResize(); e.Handled = true; } }
+    private void FinishResize(bool restoreInkNow = false)
     {
         var restoreStylusMode = _stylusResizeActive;
         var previousMode = _inkModeBeforeStylusResize;
@@ -850,13 +882,15 @@ public partial class NoteWindow : Window
         Mouse.OverrideCursor = null;
         TouchLayout();
         if (!restoreStylusMode) return;
-        _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input, new Action(() =>
+        var restore = new Action(() =>
         {
             Ink.IsHitTestVisible = previousHitTest;
             Ink.EditingMode = previousMode;
             Highlighter.IsHitTestVisible = previousHighlighterHitTest;
             Highlighter.EditingMode = previousHighlighterMode;
-        }));
+        });
+        if (restoreInkNow) restore();
+        else _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input, restore);
     }
     private bool IsPointerOverHeaderButton(System.Windows.Point point)
     {
@@ -864,15 +898,19 @@ public partial class NoteWindow : Window
         var button = FindAncestor<Button>(hit);
         return button is not null && TitleArea.IsAncestorOf(button);
     }
-    private int GetResizeEdge(System.Windows.Point point)
+    private int GetResizeEdge(System.Windows.Point point, double grip = Grip)
     {
-        var edge = 0; if (point.X <= Grip) edge |= 1; else if (point.X >= ActualWidth - Grip) edge |= 2;
-        if (point.Y <= Grip) edge |= 4; else if (point.Y >= ActualHeight - Grip) edge |= 8; return edge;
+        var onEdge = point.X <= grip || point.X >= ActualWidth - grip || point.Y <= grip || point.Y >= ActualHeight - grip;
+        if (!onEdge) return 0;
+        var corner = Math.Max(grip, CornerGrip);
+        var edge = 0; if (point.X <= corner) edge |= 1; else if (point.X >= ActualWidth - corner) edge |= 2;
+        if (point.Y <= corner) edge |= 4; else if (point.Y >= ActualHeight - corner) edge |= 8;
+        return edge;
     }
-    private int GetInteractiveResizeEdge(System.Windows.Point point)
+    private int GetInteractiveResizeEdge(System.Windows.Point point, double grip = Grip)
     {
-        var edge = GetResizeEdge(point);
-        var overTitleDragArea = point.Y > Grip && point.Y <= TitleArea.ActualHeight && point.X > Grip && point.X < ActualWidth - Grip;
+        var edge = GetResizeEdge(point, grip);
+        var overTitleDragArea = point.Y > grip && point.Y <= TitleArea.ActualHeight && point.X > grip && point.X < ActualWidth - grip;
         return overTitleDragArea ? edge & ~4 : edge;
     }
     private static System.Windows.Input.Cursor? CursorForEdge(int edge) => edge switch
