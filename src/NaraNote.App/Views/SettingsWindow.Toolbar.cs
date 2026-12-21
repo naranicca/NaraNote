@@ -144,7 +144,6 @@ public partial class SettingsWindow
         if (e.StylusDevice.Captured != ToolbarRows) return;
         DragTool(e.GetPosition(ToolbarRows).Y);
         e.StylusDevice.Capture(null);
-        e.Handled = true;
     }
     private void ToolbarRows_LostMouseCapture(object sender, MouseEventArgs e)
     {
