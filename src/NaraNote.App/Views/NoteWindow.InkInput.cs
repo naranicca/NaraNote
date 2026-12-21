@@ -214,14 +214,20 @@ public partial class NoteWindow
         e.Handled = true;
     }
 
-    private void FinishSurfaceInk()
+    private void ResetSurfaceInkInput()
+    {
+        FinishSurfaceInk();
+        _lastSurfaceInkPen = null;
+    }
+
+    private void FinishSurfaceInk(bool discardStroke = false)
     {
         var pen = _surfaceInkPen;
         var canvas = _strokeCanvas;
         var stroke = _liveStroke;
         var erasing = _inkEraser is not null;
         var mouseErasing = _mouseErasing;
-        if (pen is null && stroke is null && !erasing) return;
+        if (pen is null && canvas is null && stroke is null && !erasing) return;
 
         _surfaceInkPen = null;
         _mouseErasing = false;
@@ -235,6 +241,11 @@ public partial class NoteWindow
         if (pen?.Captured == Surface) pen.Capture(null);
         if (mouseErasing && Surface.IsMouseCaptured) Surface.ReleaseMouseCapture();
         if (stroke is null) return;
+        if (discardStroke)
+        {
+            canvas?.Strokes.Remove(stroke);
+            return;
+        }
         if (canvas == Ink) ProcessInkStroke(stroke);
         else ProcessHighlighterStroke(stroke);
     }

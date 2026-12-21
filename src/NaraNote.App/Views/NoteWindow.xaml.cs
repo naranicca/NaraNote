@@ -85,7 +85,8 @@ public partial class NoteWindow : Window
     private bool _textScrollInertiaActive;
     private System.Windows.Vector _textScrollInertiaVelocity;
     private TimeSpan? _textScrollInertiaLastTick;
-    private bool _stylusWindowDragActive;
+    private StylusDevice? _windowDragPen;
+    private bool _stylusWindowDragActive => _windowDragPen is not null || _pointerTitleDragId is not null;
     private System.Windows.Point _stylusWindowDragStartScreen;
     private System.Windows.Point _stylusWindowDragStartPosition;
     private int _resizeEdge;
@@ -163,6 +164,7 @@ public partial class NoteWindow : Window
         TitleArea.PreviewStylusDown += TitleArea_PreviewStylusDown;
         TitleArea.PreviewStylusMove += TitleArea_PreviewStylusMove;
         TitleArea.PreviewStylusUp += TitleArea_PreviewStylusUp;
+        TitleArea.LostStylusCapture += TitleArea_LostStylusCapture;
         AddHandler(Stylus.PreviewStylusDownEvent, new StylusDownEventHandler(Resize_PreviewStylusDown), true);
         AddHandler(Stylus.PreviewStylusMoveEvent, new StylusEventHandler(Resize_PreviewStylusMove), true);
         AddHandler(Stylus.PreviewStylusInAirMoveEvent, new StylusEventHandler(Resize_PreviewStylusInAirMove), true);
@@ -208,6 +210,7 @@ public partial class NoteWindow : Window
         Deactivated += (_, _) =>
         {
             FinishSurfaceInk();
+            FinishPointerTitleDrag(canceled: true);
             ResetShiftLineMode(); FinishStylusWindowDrag(); CancelInkObjectDrag(); CancelStylusTextScroll();
         };
         RememberExportFileVersion();
@@ -440,7 +443,6 @@ public partial class NoteWindow : Window
     {
         if (!_reminderPressPending) return;
         var sequence = _reminderPressSequence;
-        // Give routed input and drag handlers the first change to finish the press.
         _ = Dispatcher.InvokeAsync(() =>
         {
             if (sequence == _reminderPressSequence)
@@ -721,6 +723,7 @@ public partial class NoteWindow : Window
     protected override void OnClosing(CancelEventArgs e)
     {
         StopReminderAnimation(false);
+        FinishPointerTitleDrag(canceled: true);
         CommitImeComposition();
         _note.IsOpen = false;
         base.OnClosing(e);
@@ -740,6 +743,7 @@ public partial class NoteWindow : Window
     }
     private void TitleArea_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
+        if (_stylusWindowDragActive) { e.Handled = true; return; }
         if (e.LeftButton != MouseButtonState.Pressed) return;
         if (e.OriginalSource is DependencyObject source && FindAncestor<Button>(source) is not null) return;
         var start = new System.Windows.Point(Left, Top);
@@ -748,18 +752,21 @@ public partial class NoteWindow : Window
     }
     private void TitleArea_PreviewStylusDown(object sender, StylusDownEventArgs e)
     {
+        if (_pointerTitleDragId is not null) { e.Handled = true; return; }
         var point = e.GetPosition(this);
         if (GetInteractiveResizeEdge(point) != 0) return;
         if (e.OriginalSource is DependencyObject source && FindAncestor<Button>(source) is not null) return;
-        _stylusWindowDragActive = true;
+        FinishStylusWindowDrag();
+        var device = e.StylusDevice;
+        if (!device.Capture(TitleArea, CaptureMode.SubTree)) return;
+        _windowDragPen = device;
         _stylusWindowDragStartScreen = PointToScreen(point);
         _stylusWindowDragStartPosition = new System.Windows.Point(Left, Top);
-        Stylus.Capture(TitleArea, CaptureMode.SubTree);
         e.Handled = true;
     }
     private void TitleArea_PreviewStylusMove(object sender, StylusEventArgs e)
     {
-        if (!_stylusWindowDragActive || !ReferenceEquals(Stylus.Captured, TitleArea)) return;
+        if (e.StylusDevice != _windowDragPen || e.StylusDevice.Captured != TitleArea) return;
         var current = PointToScreen(e.GetPosition(this));
         var dpi = VisualTreeHelper.GetDpi(this);
         Left = _stylusWindowDragStartPosition.X + (current.X - _stylusWindowDragStartScreen.X) / dpi.DpiScaleX;
@@ -768,17 +775,23 @@ public partial class NoteWindow : Window
     }
     private void TitleArea_PreviewStylusUp(object sender, StylusEventArgs e)
     {
-        if (!_stylusWindowDragActive) return;
+        if (e.StylusDevice != _windowDragPen) return;
         var moved = HasMovedSince(_stylusWindowDragStartPosition);
         FinishStylusWindowDrag();
         FinishReminderPress(moved);
         // e.Handled stays false: see Editor_PreviewStylusUp.
     }
+    private void TitleArea_LostStylusCapture(object sender, StylusEventArgs e)
+    {
+        if (!ReferenceEquals(e.OriginalSource, TitleArea) || e.StylusDevice != _windowDragPen) return;
+        FinishStylusWindowDrag();
+        FinishReminderPress(moved: true);
+    }
     private void FinishStylusWindowDrag()
     {
-        if (!_stylusWindowDragActive) return;
-        _stylusWindowDragActive = false;
-        if (ReferenceEquals(Stylus.Captured, TitleArea)) Stylus.Capture(null);
+        if (_windowDragPen is not { } device) return;
+        _windowDragPen = null;
+        if (device.Captured == TitleArea) device.Capture(null);
         TouchLayout();
     }
     private static T? FindAncestor<T>(DependencyObject source) where T : DependencyObject
@@ -1188,7 +1201,7 @@ public partial class NoteWindow : Window
     private bool IsDrawingToolActive() => Ink.EditingMode != InkCanvasEditingMode.None || Ink.IsHitTestVisible || Highlighter.EditingMode != InkCanvasEditingMode.None || Highlighter.IsHitTestVisible || _inkInputActive;
     private void SwitchToPenMode()
     {
-        FinishSurfaceInk();
+        ResetSurfaceInkInput();
         StopTextScrollInertia();
         ClearObjectSelection();
         Highlighter.EditingMode = InkCanvasEditingMode.None;
@@ -1200,7 +1213,7 @@ public partial class NoteWindow : Window
     }
     private void SwitchToHighlighterMode()
     {
-        FinishSurfaceInk();
+        ResetSurfaceInkInput();
         StopTextScrollInertia();
         ClearObjectSelection();
         ResetShiftLineMode();
@@ -1212,7 +1225,7 @@ public partial class NoteWindow : Window
     }
     private void SwitchToTextMode()
     {
-        FinishSurfaceInk();
+        ResetSurfaceInkInput();
         Ink.EditingMode = InkCanvasEditingMode.None;
         Ink.IsHitTestVisible = false;
         Highlighter.EditingMode = InkCanvasEditingMode.None;
@@ -1225,7 +1238,7 @@ public partial class NoteWindow : Window
     }
     private void SwitchToEraserMode()
     {
-        FinishSurfaceInk();
+        ResetSurfaceInkInput();
         if (Ink.Strokes.Count == 0 && Highlighter.Strokes.Count == 0) return;
         StopTextScrollInertia();
         ClearObjectSelection();

@@ -35,8 +35,13 @@ public partial class NoteWindow
         var pointerId = (uint)(wParam.ToInt64() & 0xffff);
         if (message == WmPointerDown)
         {
-            if ((IsDrawingToolActive() || _stylusResizeActive) && GetPointerPenInfo(pointerId, out var first))
-                handled = BeginPointerInk(pointerId, first);
+            if (GetPointerPenInfo(pointerId, out var first))
+                handled = BeginPointerTitleDrag(hwnd, pointerId, first) ||
+                    ((IsDrawingToolActive() || _stylusResizeActive) && BeginPointerInk(pointerId, first));
+        }
+        else if (_pointerTitleDragId == pointerId)
+        {
+            handled = ProcessPointerTitleDrag(hwnd, message, pointerId);
         }
         else if (_inkPointerId == pointerId)
         {
@@ -46,7 +51,8 @@ public partial class NoteWindow
             {
                 if (GetPointerPenInfo(pointerId, out var latest))
                 {
-                    if ((latest.Pointer.Flags & PointerFlagCanceled) != 0) EndPointerInk();
+                    // Windows abandoned this contact: drop the unfinished stroke instead of keeping it.
+                    if ((latest.Pointer.Flags & PointerFlagCanceled) != 0) EndPointerInk(canceled: true);
                     else AddPointerInkHistory(pointerId, latest, penUp: message == WmPointerUp);
                 }
                 if (message == WmPointerUp) EndPointerInk();
@@ -58,9 +64,11 @@ public partial class NoteWindow
 
     private bool BeginPointerInk(uint pointerId, PointerPenInfo sample)
     {
-        var screen = sample.ScreenPoint;
+        // Re-read the digitizer mapping on every contact so a display or tablet change is picked up.
+        RefreshPenDeviceRects(sample.Pointer.SourceDevice);
+        var screen = PenScreenPoint(sample);
         var atWindow = PointFromScreen(screen);
-        // Header controls and grips still use the WPF input path. Windows implicitly captures a contact to this HWND.
+        // Header controls and grips stay on their own input paths.
         if (InputHitTest(atWindow) is not DependencyObject hit ||
             (!ReferenceEquals(hit, Surface) && !Surface.IsAncestorOf(hit)) ||
             IsSearchBarElement(hit) || GetPenResizeEdge(atWindow) != 0)
@@ -84,52 +92,90 @@ public partial class NoteWindow
             _strokeCanvas = canvas;
             _inkInputActive = true;
         }
-        AddPointerInkSample(sample, penUp: false);
+        AddPointerInkSamples([sample], penUp: false);
         return true;
     }
 
     private void AddPointerInkHistory(uint pointerId, PointerPenInfo latest, bool penUp)
     {
+        if (_strokeCanvas is null && _inkEraser is null) return;
+        var samples = new List<PointerPenInfo>();
         var count = latest.Pointer.HistoryCount;
-        if (_strokeCanvas is not null || _inkEraser is not null)
+        if (count > 1 && count <= 256)
         {
-            if (count > 1 && count <= 256)
+            if (count > _penHistory.Length) _penHistory = new PointerPenInfo[count];
+            if (GetPointerPenInfoHistory(pointerId, ref count, _penHistory))
             {
-                if (count > _penHistory.Length) _penHistory = new PointerPenInfo[count];
-                if (GetPointerPenInfoHistory(pointerId, ref count, _penHistory))
-                {
-                    // The native API returns the newest sample first.
-                    for (var i = (int)Math.Min(count, (uint)_penHistory.Length) - 1; i > 0; i--)
-                        AddPointerInkSample(_penHistory[i], penUp: false);
-                }
+                // The native API returns the newest sample first; index 0 is `latest` itself.
+                for (var i = (int)Math.Min(count, (uint)_penHistory.Length) - 1; i > 0; i--)
+                    samples.Add(_penHistory[i]);
             }
-            AddPointerInkSample(latest, penUp);
-            if (!penUp && _strokeCanvas == Ink) AutoExpandForInk(Surface.PointFromScreen(latest.ScreenPoint));
         }
+        samples.Add(latest);
+        // One batch per message: every append re-renders the whole live stroke.
+        AddPointerInkSamples(samples, penUp);
+        if (!penUp && _strokeCanvas == Ink) AutoExpandForInk(Surface.PointFromScreen(PenScreenPoint(latest)));
     }
 
-    private void AddPointerInkSample(PointerPenInfo sample, bool penUp)
+    private void AddPointerInkSamples(IReadOnlyList<PointerPenInfo> samples, bool penUp)
     {
-        var screen = sample.ScreenPoint;
         if (_strokeCanvas is { } canvas)
         {
-            var point = canvas.PointFromScreen(screen);
-            var pressure = (sample.Mask & PenMaskPressure) != 0 ? Math.Min(sample.Pressure, 1024) / 1024f : .5f;
-            AppendPenPoints(canvas, [new StylusPoint(point.X, point.Y, pressure)], penUp);
+            var points = new StylusPoint[samples.Count];
+            for (var i = 0; i < samples.Count; i++)
+            {
+                var sample = samples[i];
+                var point = canvas.PointFromScreen(PenScreenPoint(sample));
+                var pressure = (sample.Mask & PenMaskPressure) != 0 ? Math.Min(sample.Pressure, 1024) / 1024f : .5f;
+                points[i] = new StylusPoint(point.X, point.Y, pressure);
+            }
+            AppendPenPoints(canvas, points, penUp);
+            return;
         }
-        else
+        foreach (var sample in samples)
         {
+            var screen = PenScreenPoint(sample);
             _inkEraser?.AddPoint(Ink.PointFromScreen(screen));
             _highlighterEraser?.AddPoint(Highlighter.PointFromScreen(screen));
         }
     }
 
-    private void EndPointerInk()
+    private void EndPointerInk(bool canceled = false)
     {
         if (_inkPointerId is null) return;
         _inkPointerId = null;
-        FinishSurfaceInk();
-        FinishReminderPress(moved: false);
+        FinishSurfaceInk(discardStroke: canceled);
+        // A canceled contact is not a deliberate tap, so it must not auto-hide a reminder note.
+        FinishReminderPress(moved: canceled);
+    }
+
+    // ptPixelLocation is rounded to whole pixels, which loses the pen's sub-pixel precision and makes slow
+    // handwriting look stepped. ptHimetricLocation keeps the precision; map it to screen pixels with the
+    // digitizer's himetric range and the display area it covers. The result is used only while it agrees
+    // with ptPixelLocation, so an unexpected mapping (or DPI virtualization) falls back to whole pixels.
+    private IntPtr _penDevice;
+    private bool _penRectsValid;
+    private NativeRect _penDeviceRect, _penDisplayRect;
+
+    private void RefreshPenDeviceRects(IntPtr device)
+    {
+        _penDevice = device;
+        _penRectsValid = GetPointerDeviceRects(device, out _penDeviceRect, out _penDisplayRect)
+            && _penDeviceRect.Right > _penDeviceRect.Left && _penDeviceRect.Bottom > _penDeviceRect.Top
+            && _penDisplayRect.Right > _penDisplayRect.Left && _penDisplayRect.Bottom > _penDisplayRect.Top;
+    }
+
+    private Point PenScreenPoint(in PointerPenInfo sample)
+    {
+        var pixel = sample.Pointer.Location;
+        if (sample.Pointer.SourceDevice != _penDevice) RefreshPenDeviceRects(sample.Pointer.SourceDevice);
+        if (!_penRectsValid) return new Point(pixel.X, pixel.Y);
+        var himetric = sample.Pointer.HimetricLocation;
+        var x = _penDisplayRect.Left + (himetric.X - _penDeviceRect.Left)
+            * (double)(_penDisplayRect.Right - _penDisplayRect.Left) / (_penDeviceRect.Right - _penDeviceRect.Left);
+        var y = _penDisplayRect.Top + (himetric.Y - _penDeviceRect.Top)
+            * (double)(_penDisplayRect.Bottom - _penDisplayRect.Top) / (_penDeviceRect.Bottom - _penDeviceRect.Top);
+        return Math.Abs(x - pixel.X) <= 1.5 && Math.Abs(y - pixel.Y) <= 1.5 ? new Point(x, y) : new Point(pixel.X, pixel.Y);
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -151,9 +197,11 @@ public partial class NoteWindow
         public PointerInfo Pointer;
         public uint Flags, Mask, Pressure, Rotation;
         public int TiltX, TiltY;
-
-        public readonly Point ScreenPoint => new(Pointer.Location.X, Pointer.Location.Y);
     }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetPointerDeviceRects(IntPtr device, out NativeRect pointerDeviceRect, out NativeRect displayRect);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
