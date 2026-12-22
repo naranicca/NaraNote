@@ -73,6 +73,11 @@ public static class UiText
 
     static UiText()
     {
+        Add("ko", ("AddClock","시계 추가"), ("RemoveClock","시계 제거"));
+        Add("en", ("AddClock","Add clock"), ("RemoveClock","Remove clock"));
+        Add("fr", ("AddClock","Ajouter une horloge"), ("RemoveClock","Retirer l’horloge"));
+        Add("es", ("AddClock","Añadir reloj"), ("RemoveClock","Quitar reloj"));
+        Add("vi", ("AddClock","Thêm đồng hồ"), ("RemoveClock","Xóa đồng hồ"));
         Add("ko", ("NoteToolbar","노트 도구 모음"), ("ToolbarOrder","왼쪽 손잡이를 위아래로 끌어 순서를 바꾸세요."), ("MoreTools","도구 더 보기"));
         Add("en", ("NoteToolbar","Note toolbar"), ("ToolbarOrder","Drag the handles on the left to reorder tools."), ("MoreTools","More tools"));
         Add("fr", ("NoteToolbar","Barre d’outils"), ("ToolbarOrder","Faites glisser les poignées à gauche pour réorganiser les outils."), ("MoreTools","Autres outils"));

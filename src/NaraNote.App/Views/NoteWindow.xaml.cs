@@ -123,6 +123,7 @@ public partial class NoteWindow : Window
     private SoundPlayer? _reminderSoundPlayer;
     private readonly NoteSearchResults _searchResults = new();
     private readonly DispatcherTimer _countdownTimer = new(DispatcherPriority.Background);
+    private readonly DispatcherTimer _clockTimer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
     private Task _activationFileCheck = Task.CompletedTask;
     public NoteWindow(NoteData note, AppController controller)
     {
@@ -130,7 +131,19 @@ public partial class NoteWindow : Window
         InitializeComponent(); _note = note; _controller = controller; _vm = new(note, controller.ScheduleSave); DataContext = _vm;
         Stylus.SetIsFlicksEnabled(this, false);
         _countdownTimer.Tick += (_, _) => UpdateReminderCountdown();
-        IsVisibleChanged += (_, _) => { _controller.RefreshTaskbarProxy(); UpdateReminderCountdown(); };
+        _clockTimer.Tick += (_, _) => BackgroundClock.SetTime(DateTime.Now);
+        IsVisibleChanged += (_, _) =>
+        {
+            if (!IsVisible) FinishPointerResize();
+            _controller.RefreshTaskbarProxy();
+            UpdateReminderCountdown();
+            UpdateBackgroundClock();
+        };
+        StateChanged += (_, _) =>
+        {
+            if (WindowState != WindowState.Normal) FinishPointerResize();
+            UpdateBackgroundClock();
+        };
         Editor.TextArea.SelectionBorder = null;
         Editor.TextArea.Caret.PositionChanged += (_, _) => UpdateSearchCounter();
         Editor.TextArea.SelectionChanged += (_, _) => UpdateSearchCounter();
@@ -151,6 +164,7 @@ public partial class NoteWindow : Window
         ApplyPenSettings();
         InitializeToolbar();
         Editor.Text = note.Text; ApplyAppearance(); RestoreElements(); BuildContextMenu(); RefreshReminderMenu();
+        UpdateBackgroundClock();
         AddHandler(Mouse.PreviewMouseDownEvent, new MouseButtonEventHandler(Reminder_PreviewMouseDown), true);
         AddHandler(Stylus.PreviewStylusDownEvent, new StylusDownEventHandler(Reminder_PreviewStylusDown), true);
         AddHandler(Mouse.MouseUpEvent, new MouseButtonEventHandler(Reminder_MouseUp), true);
@@ -723,6 +737,7 @@ public partial class NoteWindow : Window
     protected override void OnClosing(CancelEventArgs e)
     {
         StopReminderAnimation(false);
+        FinishPointerResize();
         FinishPointerTitleDrag(canceled: true);
         CommitImeComposition();
         _note.IsOpen = false;
@@ -732,6 +747,7 @@ public partial class NoteWindow : Window
     {
         FinishSurfaceInk();
         _countdownTimer.Stop();
+        _clockTimer.Stop();
         StopTextScrollInertia();
         EndImeComposition();
         if (_imeHwndSource is not null)
@@ -743,7 +759,7 @@ public partial class NoteWindow : Window
     }
     private void TitleArea_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
-        if (_stylusWindowDragActive) { e.Handled = true; return; }
+        if (_pointerResizeId is not null || _stylusWindowDragActive) { e.Handled = true; return; }
         if (e.LeftButton != MouseButtonState.Pressed) return;
         if (e.OriginalSource is DependencyObject source && FindAncestor<Button>(source) is not null) return;
         var start = new System.Windows.Point(Left, Top);
@@ -752,7 +768,7 @@ public partial class NoteWindow : Window
     }
     private void TitleArea_PreviewStylusDown(object sender, StylusDownEventArgs e)
     {
-        if (_pointerTitleDragId is not null) { e.Handled = true; return; }
+        if (_pointerResizeId is not null || _pointerTitleDragId is not null) { e.Handled = true; return; }
         var point = e.GetPosition(this);
         if (GetInteractiveResizeEdge(point) != 0) return;
         if (e.OriginalSource is DependencyObject source && FindAncestor<Button>(source) is not null) return;
@@ -799,12 +815,14 @@ public partial class NoteWindow : Window
         for (var current = source; current is not null; current = VisualTreeHelper.GetParent(current)) if (current is T match) return match;
         return null;
     }
-    private bool PenGestureActive => _stylusResizeActive || _stylusWindowDragActive || _inkObjectDragActive || _stylusTextScrolling;
+    private bool PenGestureActive => _pointerResizeId is not null || _stylusResizeActive ||
+        _stylusWindowDragActive || _inkObjectDragActive || _stylusTextScrolling;
     private void Pen_SwallowPromotedMouse(object sender, MouseEventArgs e)
     {
-        if (e.StylusDevice is not null && PenGestureActive) e.Handled = true;
+        if (_pointerResizeId is not null || (e.StylusDevice is not null && PenGestureActive)) e.Handled = true;
     }
-    private bool IsPenDrivenMouseEvent(MouseEventArgs e) => _stylusResizeActive || e.StylusDevice is not null;
+    private bool IsPenDrivenMouseEvent(MouseEventArgs e) =>
+        _pointerResizeId is not null || _stylusResizeActive || e.StylusDevice is not null;
     private void Resize_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         if (IsPenDrivenMouseEvent(e)) return;
@@ -816,6 +834,7 @@ public partial class NoteWindow : Window
     }
     private void Resize_MouseMove(object sender, MouseEventArgs e)
     {
+        if (_pointerResizeId is not null) return;
         if (_resizeEdge == 0)
         {
             if (IsPointerOverHeaderButton(e.GetPosition(this))) { Mouse.OverrideCursor = null; return; }
@@ -830,6 +849,7 @@ public partial class NoteWindow : Window
     }
     private void Resize_PreviewStylusDown(object sender, StylusDownEventArgs e)
     {
+        if (_pointerResizeId is not null) { e.Handled = true; return; }
         if (_stylusResizeActive) FinishResize(restoreInkNow: true);
         var point = e.GetPosition(this);
         if (IsPointerOverHeaderButton(point)) return;
@@ -862,7 +882,7 @@ public partial class NoteWindow : Window
     }
     private void Resize_PreviewStylusInAirMove(object sender, StylusEventArgs e)
     {
-        if (_resizeEdge != 0) return;
+        if (_resizeEdge != 0 || _pointerResizeId is not null) return;
         var point = e.GetPosition(this);
         _hoverResizeEdge = IsPointerOverHeaderButton(point) ? 0 : GetInteractiveResizeEdge(point);
         Mouse.OverrideCursor = CursorForEdge(_hoverResizeEdge);
@@ -889,12 +909,17 @@ public partial class NoteWindow : Window
     }
     private void ApplyResizeDelta(double dx, double dy)
     {
-        var left = _resizeStartBounds.Left; var top = _resizeStartBounds.Top; var width = _resizeStartBounds.Width; var height = _resizeStartBounds.Height;
-        if ((_resizeEdge & 1) != 0) { var proposed = Math.Max(MinWidth, _resizeStartBounds.Width - dx); left = _resizeStartBounds.Right - proposed; width = proposed; }
-        if ((_resizeEdge & 2) != 0) width = Math.Max(MinWidth, _resizeStartBounds.Width + dx);
-        if ((_resizeEdge & 4) != 0) { var proposed = Math.Max(MinHeight, _resizeStartBounds.Height - dy); top = _resizeStartBounds.Bottom - proposed; height = proposed; }
-        if ((_resizeEdge & 8) != 0) height = Math.Max(MinHeight, _resizeStartBounds.Height + dy);
-        Left = left; Top = top; Width = width; Height = height;
+        var bounds = GetResizedBounds(_resizeStartBounds, _resizeEdge, dx, dy, MinWidth, MinHeight);
+        Left = bounds.X; Top = bounds.Y; Width = bounds.Width; Height = bounds.Height;
+    }
+    private static Rect GetResizedBounds(Rect start, int edge, double dx, double dy, double minWidth, double minHeight)
+    {
+        var left = start.Left; var top = start.Top; var width = start.Width; var height = start.Height;
+        if ((edge & 1) != 0) { width = Math.Max(minWidth, start.Width - dx); left = start.Right - width; }
+        if ((edge & 2) != 0) width = Math.Max(minWidth, start.Width + dx);
+        if ((edge & 4) != 0) { height = Math.Max(minHeight, start.Height - dy); top = start.Bottom - height; }
+        if ((edge & 8) != 0) height = Math.Max(minHeight, start.Height + dy);
+        return new Rect(left, top, width, height);
     }
     private void Resize_MouseLeftButtonUp(object sender, MouseButtonEventArgs e) { if (_resizeEdge != 0 && !IsPenDrivenMouseEvent(e)) { FinishResize(); e.Handled = true; } }
     private void FinishResize(bool restoreInkNow = false)
@@ -1895,6 +1920,21 @@ public partial class NoteWindow : Window
         var menu = CreateNoteMenu(includeEditCommands: true);
         TitleArea.ContextMenu = menu; Surface.ContextMenu = menu; Editor.ContextMenu = menu; RestoreInk();
     }
+    private string BackgroundClockMenuHeader => UiText.Get(_note.HasBackgroundClock ? "RemoveClock" : "AddClock");
+
+    private void UpdateBackgroundClock()
+    {
+        BackgroundClock.Visibility = _note.HasBackgroundClock ? Visibility.Visible : Visibility.Collapsed;
+        if (!_note.HasBackgroundClock || !IsVisible || WindowState == WindowState.Minimized)
+        {
+            _clockTimer.Stop();
+            return;
+        }
+
+        BackgroundClock.SetTime(DateTime.Now);
+        _clockTimer.Start();
+    }
+
     private ContextMenu CreateNoteMenu(bool includeEditCommands)
     {
         var menu = new ContextMenu();
@@ -1941,6 +1981,15 @@ public partial class NoteWindow : Window
         var reminder = new MenuItem { Header = ReminderMenuHeader, InputGestureText = "Ctrl+R" };
         reminder.Click += Reminder_Click;
         menu.Items.Add(reminder);
+        var clock = new MenuItem { Header = BackgroundClockMenuHeader };
+        clock.Click += (_, _) =>
+        {
+            _note.HasBackgroundClock = !_note.HasBackgroundClock;
+            UpdateBackgroundClock();
+            clock.Header = BackgroundClockMenuHeader;
+            _vm.TouchExportMetadata();
+        };
+        menu.Items.Add(clock);
         menu.Items.Add(new Separator());
         var settings = new MenuItem { Header = $"{UiText.Get("Settings")}..." };
         settings.Click += Settings_Click;
@@ -1949,6 +1998,7 @@ public partial class NoteWindow : Window
         {
             _reminderMenuItem = reminder;
             reminder.Header = ReminderMenuHeader;
+            clock.Header = BackgroundClockMenuHeader;
             UpdateToolModeMenu();
         };
         return menu;
@@ -2106,6 +2156,7 @@ public partial class NoteWindow : Window
             await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Input);
             var snapshot = CreateExportSnapshot();
             var rich = snapshot.Elements.Count > 0;
+            var preferPackage = rich || snapshot.HasBackgroundClock;
             var path = _note.ExportFilePath;
             var showDialog = saveAs || string.IsNullOrWhiteSpace(path);
             while (true)
@@ -2117,8 +2168,8 @@ public partial class NoteWindow : Window
                         Title = UiText.Get("SaveDialogTitle"),
                         AddExtension = true,
                         OverwritePrompt = true,
-                        DefaultExt = rich ? ".naranote" : ".txt",
-                        Filter = rich
+                        DefaultExt = preferPackage ? ".naranote" : ".txt",
+                        Filter = preferPackage
                             ? UiText.Get("NaraNoteFilter")
                             : UiText.Get("TextFilter"),
                         FilterIndex = 1,
@@ -2181,7 +2232,8 @@ public partial class NoteWindow : Window
         {
             Id = _note.Id, Width = Width, Height = Height, Color = _note.Color, FontFamily = _note.FontFamily,
             FontSize = _note.FontSize, Text = Editor.Text, SyntaxLanguage = _note.SyntaxLanguage,
-            IsSyntaxLanguageExplicit = _note.IsSyntaxLanguageExplicit, LastModifiedUtc = DateTimeOffset.UtcNow, Elements = elements
+            IsSyntaxLanguageExplicit = _note.IsSyntaxLanguageExplicit, HasBackgroundClock = _note.HasBackgroundClock,
+            LastModifiedUtc = DateTimeOffset.UtcNow, Elements = elements
         };
     }
     private static string CreateSuggestedExportName(string text)
@@ -2262,6 +2314,7 @@ public partial class NoteWindow : Window
                 {
                     _note.SyntaxLanguage = imported.SyntaxLanguage;
                     _note.IsSyntaxLanguageExplicit = imported.IsSyntaxLanguageExplicit;
+                    _note.HasBackgroundClock = imported.HasBackgroundClock;
                     if (!string.IsNullOrWhiteSpace(imported.Color)) _note.Color = imported.Color;
                     if (!string.IsNullOrWhiteSpace(imported.FontFamily)) _note.FontFamily = imported.FontFamily;
                     if (imported.FontSize is >= 8 and <= 72) _note.FontSize = imported.FontSize;
@@ -2273,6 +2326,7 @@ public partial class NoteWindow : Window
                 _note.LastModifiedUtc = DateTimeOffset.UtcNow;
                 RestoreElements();
                 ApplyAppearance();
+                UpdateBackgroundClock();
                 UpdateExportPathDisplay();
                 _controller.ScheduleSave();
                 RememberExportFileVersion();

@@ -27,6 +27,7 @@ public sealed class NoteDocumentExporter
             Text = manifest.Text,
             SyntaxLanguage = manifest.SyntaxLanguage,
             IsSyntaxLanguageExplicit = manifest.IsSyntaxLanguageExplicit,
+            HasBackgroundClock = manifest.HasBackgroundClock,
             Width = manifest.Width,
             Height = manifest.Height,
             Color = manifest.Color,
@@ -134,6 +135,7 @@ public sealed class NoteDocumentExporter
     private static NoteDocumentManifest CreateManifest(NoteData note) => new()
     {
         NoteId = note.Id, Text = note.Text, SyntaxLanguage = note.SyntaxLanguage, IsSyntaxLanguageExplicit = note.IsSyntaxLanguageExplicit,
+        HasBackgroundClock = note.HasBackgroundClock,
         Width = note.Width, Height = note.Height, Color = note.Color,
         FontFamily = note.FontFamily, FontSize = note.FontSize, LastModifiedUtc = note.LastModifiedUtc,
         Elements = note.Elements.Select(element => element switch
@@ -158,6 +160,7 @@ public sealed class NoteDocumentExporter
         public string Text { get; set; } = "";
         public string SyntaxLanguage { get; set; } = "PlainText";
         public bool IsSyntaxLanguageExplicit { get; set; }
+        public bool HasBackgroundClock { get; set; }
         public double Width { get; set; }
         public double Height { get; set; }
         public string Color { get; set; } = "";

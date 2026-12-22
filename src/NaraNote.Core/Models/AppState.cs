@@ -54,6 +54,7 @@ public sealed class NoteData
     public bool IsOpen { get; set; } = true;
     public bool IsHidden { get; set; }
     public bool IsAlwaysOnTop { get; set; }
+    public bool HasBackgroundClock { get; set; }
     public bool IsFileParameterNote { get; set; }
     public ReminderData Reminder { get; set; } = new();
     public DateTimeOffset LastModifiedUtc { get; set; } = DateTimeOffset.UtcNow;

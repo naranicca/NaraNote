@@ -15,7 +15,7 @@ public partial class NoteWindow
     private const int WmPointerUp = 0x0247;
     private const int WmPointerLeave = 0x024A;
     private const int WmPointerCaptureChanged = 0x024C;
-    private const uint PointerFlagCanceled = 0x00008000;
+    private const uint PointerFlagInContact = 0x00000004, PointerFlagCanceled = 0x00008000;
     private const uint PenFlagInverted = 0x02, PenFlagEraser = 0x04, PenMaskPressure = 0x01;
     private uint? _inkPointerId;
     private PointerPenInfo[] _penHistory = [];
@@ -36,8 +36,16 @@ public partial class NoteWindow
         if (message == WmPointerDown)
         {
             if (GetPointerPenInfo(pointerId, out var first))
-                handled = BeginPointerTitleDrag(hwnd, pointerId, first) ||
+            {
+                FinishPointerResize();
+                handled = BeginPointerResize(hwnd, pointerId, first) ||
+                    BeginPointerTitleDrag(hwnd, pointerId, first) ||
                     ((IsDrawingToolActive() || _stylusResizeActive) && BeginPointerInk(pointerId, first));
+            }
+        }
+        else if (_pointerResizeId == pointerId)
+        {
+            handled = ProcessPointerResize(hwnd, message, pointerId);
         }
         else if (_pointerTitleDragId == pointerId)
         {
