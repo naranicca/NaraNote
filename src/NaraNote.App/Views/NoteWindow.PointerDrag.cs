@@ -10,23 +10,21 @@ namespace NaraNote.App.Views;
 
 public partial class NoteWindow
 {
-    private const uint PenFlagBarrel = 0x01;
     private const uint SwpNoSize = 0x0001, SwpNoZOrder = 0x0004, SwpNoActivate = 0x0010;
     private uint? _pointerTitleDragId;
-    private NativePoint _pointerTitleStartPen, _pointerTitleStartWindow, _pointerTitleLastWindow;
+    private NativePoint _pointerTitleStartPixel, _pointerTitleStartWindow, _pointerTitleLastWindow;
     private uint? _pointerResizeId;
     private int _pointerResizeEdge;
-    private NativePoint _pointerResizeStartPen;
+    private NativePoint _pointerResizeStartPixel;
     private Rect _pointerResizeStartBounds, _pointerResizeLastBounds;
     private Size _pointerResizeMinimum;
 
-    private bool BeginPointerResize(IntPtr hwnd, uint pointerId, PointerPenInfo sample)
+    private bool BeginPointerResize(IntPtr hwnd, uint pointerId, NativePoint pixel, bool touch)
     {
-        if (WindowState != WindowState.Normal || (sample.Flags & PenFlagBarrel) != 0) return false;
-        var pixel = sample.Pointer.Location;
+        if (WindowState != WindowState.Normal) return false;
         var point = PointFromScreen(new Point(pixel.X, pixel.Y));
         if (!new Rect(0, 0, ActualWidth, ActualHeight).Contains(point) || IsPointerOverHeaderButton(point)) return false;
-        var edge = GetPenResizeEdge(point);
+        var edge = GetPointerResizeEdge(point, touch);
         if (edge == 0 || !GetWindowRect(hwnd, out var bounds)) return false;
 
         if (_resizeEdge != 0) FinishResize(restoreInkNow: true);
@@ -37,15 +35,15 @@ public partial class NoteWindow
         else FinishSurfaceInk();
         ResetShiftLineMode();
 
-        // The contact keeps its HWND capture. Keep both the pen and window bounds in screen pixels.
+        // The contact keeps its HWND capture. Keep the pointer and window bounds in screen pixels.
         var dpi = VisualTreeHelper.GetDpi(this);
         _pointerResizeMinimum = new Size(Math.Ceiling(MinWidth * dpi.DpiScaleX), Math.Ceiling(MinHeight * dpi.DpiScaleY));
         _pointerResizeStartBounds = _pointerResizeLastBounds =
             new Rect(bounds.Left, bounds.Top, bounds.Right - bounds.Left, bounds.Bottom - bounds.Top);
-        _pointerResizeStartPen = pixel;
+        _pointerResizeStartPixel = pixel;
         _pointerResizeEdge = edge;
         _pointerResizeId = pointerId;
-        Mouse.OverrideCursor = CursorForEdge(edge);
+        if (!touch) Mouse.OverrideCursor = CursorForEdge(edge);
         return true;
     }
 
@@ -56,19 +54,19 @@ public partial class NoteWindow
             FinishPointerResize();
             return true;
         }
-        if (GetPointerPenInfo(pointerId, out var latest))
+        if (GetPointerInfo(pointerId, out var latest))
         {
-            var flags = latest.Pointer.Flags;
+            var flags = latest.Flags;
             if ((flags & PointerFlagCanceled) != 0) FinishPointerResize();
-            else if ((flags & PointerFlagInContact) != 0) MovePointerResize(hwnd, latest.Pointer.Location);
+            else if ((flags & PointerFlagInContact) != 0) MovePointerResize(hwnd, latest.Location);
         }
         return true;
     }
 
-    private void MovePointerResize(IntPtr hwnd, NativePoint pen)
+    private void MovePointerResize(IntPtr hwnd, NativePoint pixel)
     {
         var bounds = GetResizedBounds(_pointerResizeStartBounds, _pointerResizeEdge,
-            (double)pen.X - _pointerResizeStartPen.X, (double)pen.Y - _pointerResizeStartPen.Y,
+            (double)pixel.X - _pointerResizeStartPixel.X, (double)pixel.Y - _pointerResizeStartPixel.Y,
             _pointerResizeMinimum.Width, _pointerResizeMinimum.Height);
         if (bounds == _pointerResizeLastBounds) return;
         if (SetWindowPos(hwnd, IntPtr.Zero, (int)bounds.X, (int)bounds.Y, (int)bounds.Width, (int)bounds.Height,
@@ -86,22 +84,23 @@ public partial class NoteWindow
         FinishReminderPress(moved: true);
     }
 
-    private bool BeginPointerTitleDrag(IntPtr hwnd, uint pointerId, PointerPenInfo sample)
+    private int GetPointerResizeEdge(Point point, bool touch) =>
+        touch ? GetInteractiveResizeEdge(point) : GetPenResizeEdge(point);
+
+    private bool BeginPointerTitleDrag(IntPtr hwnd, uint pointerId, NativePoint pixel, bool touch)
     {
-        if ((sample.Flags & PenFlagBarrel) != 0) return false;
-        var pixel = sample.Pointer.Location;
         var point = PointFromScreen(new Point(pixel.X, pixel.Y));
         if (InputHitTest(point) is not DependencyObject hit ||
             (!ReferenceEquals(hit, TitleArea) && !TitleArea.IsAncestorOf(hit)) ||
-            FindAncestor<Button>(hit) is not null || GetPenResizeEdge(point) != 0 ||
+            FindAncestor<Button>(hit) is not null || GetPointerResizeEdge(point, touch) != 0 ||
             !GetWindowRect(hwnd, out var bounds)) return false;
 
-        // A pen contact already captures the pointer to this HWND on Windows.
+        // A pointer contact already captures the pointer to this HWND on Windows.
         if (_stylusResizeActive) FinishResize(restoreInkNow: true);
         if (_inkPointerId is not null) EndPointerInk(canceled: true);
         FinishStylusWindowDrag();
         FinishPointerTitleDrag(canceled: true);
-        _pointerTitleStartPen = pixel;
+        _pointerTitleStartPixel = pixel;
         _pointerTitleStartWindow = _pointerTitleLastWindow = new NativePoint { X = bounds.Left, Y = bounds.Top };
         _pointerTitleDragId = pointerId;
         return true;
@@ -112,22 +111,23 @@ public partial class NoteWindow
         if (message is WmPointerLeave or WmPointerCaptureChanged)
         {
             FinishPointerTitleDrag(canceled: true);
-            return false;
+            return true;
         }
 
-        if (GetPointerPenInfo(pointerId, out var latest))
+        if (GetPointerInfo(pointerId, out var latest))
         {
-            if ((latest.Pointer.Flags & PointerFlagCanceled) != 0) FinishPointerTitleDrag(canceled: true);
-            else MovePointerTitleDrag(hwnd, latest.Pointer.Location);
+            if ((latest.Flags & PointerFlagCanceled) != 0) FinishPointerTitleDrag(canceled: true);
+            else if (latest.Type != PointerTypeTouch || (latest.Flags & PointerFlagInContact) != 0)
+                MovePointerTitleDrag(hwnd, latest.Location);
         }
         if (message == WmPointerUp) FinishPointerTitleDrag();
         return true;
     }
 
-    private void MovePointerTitleDrag(IntPtr hwnd, NativePoint pen)
+    private void MovePointerTitleDrag(IntPtr hwnd, NativePoint pixel)
     {
-        var x = _pointerTitleStartWindow.X + pen.X - _pointerTitleStartPen.X;
-        var y = _pointerTitleStartWindow.Y + pen.Y - _pointerTitleStartPen.Y;
+        var x = _pointerTitleStartWindow.X + pixel.X - _pointerTitleStartPixel.X;
+        var y = _pointerTitleStartWindow.Y + pixel.Y - _pointerTitleStartPixel.Y;
         if (x == _pointerTitleLastWindow.X && y == _pointerTitleLastWindow.Y) return;
         if (SetWindowPos(hwnd, IntPtr.Zero, x, y, 0, 0, SwpNoSize | SwpNoZOrder | SwpNoActivate))
             _pointerTitleLastWindow = new NativePoint { X = x, Y = y };

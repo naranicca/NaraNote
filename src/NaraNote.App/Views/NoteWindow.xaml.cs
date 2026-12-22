@@ -134,7 +134,11 @@ public partial class NoteWindow : Window
         _clockTimer.Tick += (_, _) => BackgroundClock.SetTime(DateTime.Now);
         IsVisibleChanged += (_, _) =>
         {
-            if (!IsVisible) FinishPointerResize();
+            if (!IsVisible)
+            {
+                FinishPointerResize();
+                FinishPointerTextTouch(canceled: true);
+            }
             _controller.RefreshTaskbarProxy();
             UpdateReminderCountdown();
             UpdateBackgroundClock();
@@ -142,6 +146,7 @@ public partial class NoteWindow : Window
         StateChanged += (_, _) =>
         {
             if (WindowState != WindowState.Normal) FinishPointerResize();
+            if (WindowState == WindowState.Minimized) FinishPointerTextTouch(canceled: true);
             UpdateBackgroundClock();
         };
         Editor.TextArea.SelectionBorder = null;
@@ -169,9 +174,9 @@ public partial class NoteWindow : Window
         AddHandler(Stylus.PreviewStylusDownEvent, new StylusDownEventHandler(Reminder_PreviewStylusDown), true);
         AddHandler(Mouse.MouseUpEvent, new MouseButtonEventHandler(Reminder_MouseUp), true);
         AddHandler(Stylus.StylusUpEvent, new StylusEventHandler(Reminder_StylusUp), true);
-        PreviewMouseDown += Pen_SwallowPromotedMouse;
-        PreviewMouseMove += Pen_SwallowPromotedMouse;
-        PreviewMouseUp += Pen_SwallowPromotedMouse;
+        PreviewMouseDown += SwallowPromotedPointerMouse;
+        PreviewMouseMove += SwallowPromotedPointerMouse;
+        PreviewMouseUp += SwallowPromotedPointerMouse;
         PreviewMouseLeftButtonDown += Resize_MouseLeftButtonDown;
         PreviewMouseMove += Resize_MouseMove;
         PreviewMouseLeftButtonUp += Resize_MouseLeftButtonUp;
@@ -460,7 +465,7 @@ public partial class NoteWindow : Window
         _ = Dispatcher.InvokeAsync(() =>
         {
             if (sequence == _reminderPressSequence)
-                FinishReminderPress(moved: _resizeEdge != 0 || PenGestureActive || HasMovedSince(_reminderPressStart));
+                FinishReminderPress(moved: _resizeEdge != 0 || PointerGestureActive || HasMovedSince(_reminderPressStart));
         }, System.Windows.Threading.DispatcherPriority.Background);
     }
     private void Reminder_MouseUp(object sender, MouseButtonEventArgs e) => FinishReminderPress(moved: false);
@@ -738,6 +743,7 @@ public partial class NoteWindow : Window
     {
         StopReminderAnimation(false);
         FinishPointerResize();
+        FinishPointerTextTouch(canceled: true);
         FinishPointerTitleDrag(canceled: true);
         CommitImeComposition();
         _note.IsOpen = false;
@@ -815,11 +821,12 @@ public partial class NoteWindow : Window
         for (var current = source; current is not null; current = VisualTreeHelper.GetParent(current)) if (current is T match) return match;
         return null;
     }
-    private bool PenGestureActive => _pointerResizeId is not null || _stylusResizeActive ||
+    private bool PointerGestureActive => _pointerResizeId is not null || _pointerTextTouchId is not null || _stylusResizeActive ||
         _stylusWindowDragActive || _inkObjectDragActive || _stylusTextScrolling;
-    private void Pen_SwallowPromotedMouse(object sender, MouseEventArgs e)
+    private void SwallowPromotedPointerMouse(object sender, MouseEventArgs e)
     {
-        if (_pointerResizeId is not null || (e.StylusDevice is not null && PenGestureActive)) e.Handled = true;
+        if (_pointerResizeId is not null || _pointerTextTouchId is not null ||
+            (e.StylusDevice is not null && PointerGestureActive)) e.Handled = true;
     }
     private bool IsPenDrivenMouseEvent(MouseEventArgs e) =>
         _pointerResizeId is not null || _stylusResizeActive || e.StylusDevice is not null;

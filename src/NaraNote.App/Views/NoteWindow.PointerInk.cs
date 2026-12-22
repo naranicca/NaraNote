@@ -15,14 +15,15 @@ public partial class NoteWindow
     private const int WmPointerUp = 0x0247;
     private const int WmPointerLeave = 0x024A;
     private const int WmPointerCaptureChanged = 0x024C;
-    private const uint PointerFlagInContact = 0x00000004, PointerFlagCanceled = 0x00008000;
-    private const uint PenFlagInverted = 0x02, PenFlagEraser = 0x04, PenMaskPressure = 0x01;
+    private const uint PointerTypeTouch = 2;
+    private const uint PointerFlagInContact = 0x00000004, PointerFlagPrimary = 0x00002000, PointerFlagCanceled = 0x00008000;
+    private const uint PenFlagBarrel = 0x01, PenFlagInverted = 0x02, PenFlagEraser = 0x04, PenMaskPressure = 0x01;
     private uint? _inkPointerId;
     private PointerPenInfo[] _penHistory = [];
 
     private IntPtr NoteInputWndProc(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        // A native pen contact may never raise a routed StylusDown. Release the alarm
+        // A native pointer contact may never raise a routed StylusDown. Release the alarm
         // before classifying the input as text, window manipulation, or ink.
         if (message is WmLeftButtonDown or WmLeftButtonDoubleClick or WmPointerDown)
             BeginReminderPress();
@@ -35,11 +36,19 @@ public partial class NoteWindow
         var pointerId = (uint)(wParam.ToInt64() & 0xffff);
         if (message == WmPointerDown)
         {
-            if (GetPointerPenInfo(pointerId, out var first))
+            if (GetPointerInfo(pointerId, out var contact) && contact.Type == PointerTypeTouch)
             {
+                handled = BeginPointerTouch(hwnd, pointerId, contact);
+            }
+            else if (GetPointerPenInfo(pointerId, out var first))
+            {
+                FinishPointerTextTouch(canceled: true);
                 FinishPointerResize();
-                handled = BeginPointerResize(hwnd, pointerId, first) ||
-                    BeginPointerTitleDrag(hwnd, pointerId, first) ||
+                var pixel = first.Pointer.Location;
+                var windowDrag = (first.Flags & PenFlagBarrel) == 0 &&
+                    (BeginPointerResize(hwnd, pointerId, pixel, touch: false) ||
+                     BeginPointerTitleDrag(hwnd, pointerId, pixel, touch: false));
+                handled = windowDrag ||
                     ((IsDrawingToolActive() || _stylusResizeActive) && BeginPointerInk(pointerId, first));
             }
         }
@@ -50,6 +59,10 @@ public partial class NoteWindow
         else if (_pointerTitleDragId == pointerId)
         {
             handled = ProcessPointerTitleDrag(hwnd, message, pointerId);
+        }
+        else if (_pointerTextTouchId == pointerId)
+        {
+            handled = ProcessPointerTextTouch(message, pointerId);
         }
         else if (_inkPointerId == pointerId)
         {
@@ -210,6 +223,10 @@ public partial class NoteWindow
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetPointerDeviceRects(IntPtr device, out NativeRect pointerDeviceRect, out NativeRect displayRect);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetPointerInfo(uint pointerId, out PointerInfo pointerInfo);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
