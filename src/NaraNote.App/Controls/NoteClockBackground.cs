@@ -25,7 +25,6 @@ public sealed class NoteClockBackground : FrameworkElement
     private static readonly Pen HourRim = CreateRim(1.2);
     private static readonly Pen TriangleRim = CreateRim(0.55);
     private static readonly Pen NumberRim = CreateRim(4.4);
-    private static readonly Brush PinHeadFill = CreatePinHeadFill();
     private static readonly Geometry Midnight = CreateGeometry("M -6,-4.2 L 6,-4.2 0,4.2 Z");
     private static readonly (int Hour, Geometry Shape)[] Numbers =
     [
@@ -107,13 +106,18 @@ public sealed class NoteClockBackground : FrameworkElement
             DrawEmblem(drawing, ink, NumberRim, shape, MarkAt(hour * 30, .105), scale, new Point(50, 43));
         }
 
+        var handRimScale = Math.Max(1, size / 240);
+        var handRim = CreateRim(2.6 * handRimScale);
+        var handWidth = size * .032;
+        var handEndRadius = handWidth / 2;
+
         drawing.PushTransform(new TranslateTransform(center.X, center.Y));
-        DrawHand(drawing, ink, _hourHand, size * .038, size * .29, size * .01);
-        DrawHand(drawing, ink, _minuteHand, size * .0265, size * .42, size * .01);
-        DrawHand(drawing, ink, _secondHand, Math.Max(1, size * .0054), size * .45, size * .07);
-        var pinRadius = size * .026;
-        drawing.DrawEllipse(ink, null, new Point(), pinRadius, pinRadius);
-        drawing.DrawEllipse(PinHeadFill, null, new Point(), pinRadius * .79, pinRadius * .79);
+        DrawHand(drawing, ink, _hourHand, handWidth, size * .29, size * .01, handEndRadius, handRim);
+        DrawHand(drawing, ink, _minuteHand, handWidth, size * .42, size * .01, handEndRadius, handRim);
+        DrawHand(drawing, handRim.Brush, _secondHand, Math.Max(1, size * .0054), size * .45, size * .07);
+        var pinRadius = size * .0299;
+        drawing.DrawEllipse(handRim.Brush, null, new Point(), pinRadius, pinRadius);
+        drawing.DrawEllipse(ink, null, new Point(), pinRadius * .79, pinRadius * .79);
         drawing.Pop();
     }
 
@@ -138,10 +142,13 @@ public sealed class NoteClockBackground : FrameworkElement
     }
 
     private static void DrawHand(DrawingContext drawing, Brush ink, RotateTransform rotation,
-        double width, double length, double tail)
+        double width, double length, double tail, double cornerRadius = 0, Pen? rim = null)
     {
+        var bounds = new Rect(-width / 2, -length, width, length + tail);
         drawing.PushTransform(rotation);
-        drawing.DrawRectangle(ink, null, new Rect(-width / 2, -length, width, length + tail));
+        if (rim is not null)
+            drawing.DrawRoundedRectangle(null, rim, bounds, cornerRadius, cornerRadius);
+        drawing.DrawRoundedRectangle(ink, null, bounds, cornerRadius, cornerRadius);
         drawing.Pop();
     }
 
@@ -150,24 +157,6 @@ public sealed class NoteClockBackground : FrameworkElement
         var pen = new Pen(new SolidColorBrush(Color.FromRgb(133, 133, 133)), thickness) { LineJoin = PenLineJoin.Round };
         pen.Freeze();
         return pen;
-    }
-
-    private static Brush CreatePinHeadFill()
-    {
-        var brush = new RadialGradientBrush
-        {
-            GradientOrigin = new Point(.31, .25),
-            RadiusX = .62,
-            RadiusY = .62,
-            GradientStops =
-            [
-                new(Color.FromRgb(232, 232, 232), 0),
-                new(Color.FromRgb(176, 176, 176), .42),
-                new(Color.FromRgb(86, 86, 86), 1)
-            ]
-        };
-        brush.Freeze();
-        return brush;
     }
 
     private static Geometry CreateGeometry(string path)
