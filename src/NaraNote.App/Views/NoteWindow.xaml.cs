@@ -199,8 +199,8 @@ public partial class NoteWindow : Window
         Editor.TextArea.TextView.ScrollOffsetChanged += (_, _) => UpdateScrollTransforms();
         Editor.TextArea.TextView.ElementGenerators.Add(new EndOfDocumentSpacerGenerator(() => _inkScrollSpacerHeight));
         Editor.TextArea.TextView.ElementGenerators.Add(new ImeCompositionSpacerGenerator(() => _imeCompositionActive ? Editor.CaretOffset : -1, () => _imeCompositionWidth));
-        Ink.Strokes.StrokesChanged += (_, _) => UpdateInkScrollSpacer();
-        Highlighter.Strokes.StrokesChanged += (_, _) => UpdateInkScrollSpacer();
+        Ink.Strokes.StrokesChanged += NoteStrokesChanged;
+        Highlighter.Strokes.StrokesChanged += NoteStrokesChanged;
         Ink.AddHandler(Stylus.PreviewStylusMoveEvent, new StylusEventHandler(Ink_PreviewStylusMoveForObjectDrag), true);
         Ink.AddHandler(Stylus.PreviewStylusUpEvent, new StylusEventHandler(Ink_PreviewStylusUpForObjectDrag), true);
         Ink.AddHandler(Mouse.PreviewMouseDownEvent, new MouseButtonEventHandler(Ink_PreviewMouseDownForObjectSelection), true);
@@ -977,6 +977,12 @@ public partial class NoteWindow : Window
         if (!_loading) _vm.Text = Editor.Text;
         UpdateInkScrollSpacer();
         RefreshSearchResults();
+        UpdateBackgroundClockOpacity();
+    }
+    private void NoteStrokesChanged(object? sender, StrokeCollectionChangedEventArgs e)
+    {
+        UpdateInkScrollSpacer();
+        UpdateBackgroundClockOpacity();
     }
     private void TouchLayout()
     {
@@ -1821,7 +1827,19 @@ public partial class NoteWindow : Window
         var newBottom = Math.Min(newTop + maximumDimension, Math.Max(Top + Height, bottom + edgePadding));
         Left = newLeft; Top = newTop; Width = newRight - newLeft; Height = newBottom - newTop;
     }
-    private void RestoreElements() { var selected = _selectedElement; ObjectCanvas.Children.Clear(); _selectedVisual = null; foreach (var e in _note.Elements.OrderBy(x => x.ZIndex)) { if (e is ImageElement i) RenderImage(i); else if (e is FileAttachmentElement f) RenderAttachment(f); } if (selected is not null && _note.Elements.Contains(selected)) SelectObject(selected); }
+    private void RestoreElements()
+    {
+        var selected = _selectedElement;
+        ObjectCanvas.Children.Clear();
+        _selectedVisual = null;
+        foreach (var element in _note.Elements.OrderBy(element => element.ZIndex))
+        {
+            if (element is ImageElement image) RenderImage(image);
+            else if (element is FileAttachmentElement attachment) RenderAttachment(attachment);
+        }
+        if (selected is not null && _note.Elements.Contains(selected)) SelectObject(selected);
+        UpdateBackgroundClockOpacity();
+    }
     private void RestoreInk()
     {
         Ink.Strokes.Clear(); Highlighter.Strokes.Clear();
@@ -1922,8 +1940,18 @@ public partial class NoteWindow : Window
     }
     private string BackgroundClockMenuHeader => UiText.Get(_note.HasBackgroundClock ? "RemoveClock" : "AddClock");
 
+    private void UpdateBackgroundClockOpacity()
+    {
+        if (_note?.HasBackgroundClock != true) return;
+        var hasContent = Ink.Strokes.Count > 0 || Highlighter.Strokes.Count > 0 ||
+            ObjectCanvas.Children.Count > 0 || ImeCompositionCanvas.Children.Count > 0 ||
+            !string.IsNullOrWhiteSpace(Editor.Text);
+        BackgroundClock.Opacity = hasContent ? 0.19 : 1;
+    }
+
     private void UpdateBackgroundClock()
     {
+        UpdateBackgroundClockOpacity();
         BackgroundClock.Visibility = _note.HasBackgroundClock ? Visibility.Visible : Visibility.Collapsed;
         if (!_note.HasBackgroundClock || !IsVisible || WindowState == WindowState.Minimized)
         {
@@ -2493,12 +2521,17 @@ public partial class NoteWindow : Window
     {
         if (!_imeCompositionActive) return;
         _imeCompositionActive = false;
-        SetImeCompositionWidth(0);
-        ImeCompositionCanvas.Children.Clear();
+        ClearImeCompositionVisual();
         _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input, new Action(() =>
         {
             if (Editor.TextArea.IsKeyboardFocused) Editor.TextArea.Caret.Show();
         }));
+    }
+    private void ClearImeCompositionVisual()
+    {
+        ImeCompositionCanvas.Children.Clear();
+        SetImeCompositionWidth(0);
+        UpdateBackgroundClockOpacity();
     }
     private void CommitImeComposition(IntPtr hwnd = default)
     {
@@ -2528,12 +2561,11 @@ public partial class NoteWindow : Window
             {
                 var result = ReadImeString(context, GcsResultStr);
                 if (result.Length > 0) InsertEditorText(result);
-                ImeCompositionCanvas.Children.Clear();
-                SetImeCompositionWidth(0);
+                ClearImeCompositionVisual();
                 if ((compositionFlags.ToInt64() & GcsCompStr) == 0) return;
             }
             var composition = ReadImeString(context, GcsCompStr);
-            if (composition.Length == 0) { ImeCompositionCanvas.Children.Clear(); SetImeCompositionWidth(0); return; }
+            if (composition.Length == 0) { ClearImeCompositionVisual(); return; }
             // The Microsoft Korean IME reports position 0 through the legacy IMM path
             // even though its visible composition caret belongs after the syllable.
             // Keep the inline pre-edit caret at the end, matching modern Windows editors.
@@ -2596,6 +2628,7 @@ public partial class NoteWindow : Window
             StrokeThickness = 1
         };
         ImeCompositionCanvas.Children.Add(caretLine);
+        UpdateBackgroundClockOpacity();
     }
     [StructLayout(LayoutKind.Sequential)]
     private struct CompositionForm { public int Style; public NativePoint CurrentPosition; public NativeRect Area; }

@@ -159,7 +159,7 @@
    </Grid>
    <Grid Grid.Row="1" x:Name="Surface" AllowDrop="True" ClipToBounds="True">
     <controls:NoteClockBackground x:Name="BackgroundClock" Visibility="Collapsed" IsHitTestVisible="False"
-      Margin="16,0,16,16" Opacity="0.19" DialBrush="{Binding Foreground, ElementName=Editor}"/>
+      Margin="16,0,16,16" DialBrush="{Binding Foreground, ElementName=Editor}"/>
     <avalonEdit:TextEditor x:Name="Editor" WordWrap="True" AllowDrop="True" ShowLineNumbers="False"
       Background="Transparent" Padding="10" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
       TextChanged="Editor_TextChanged" PreviewKeyDown="Editor_PreviewKeyDown"/>
