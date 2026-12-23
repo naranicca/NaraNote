@@ -96,13 +96,13 @@ public sealed class NoteClockBackground : FrameworkElement
         foreach (var hour in BatonHours)
         {
             var angle = hour * 30;
-            DrawMark(drawing, ink, HourRim, MarkAt(angle, .09), angle, size * .0345, size * .093, size * .006);
+            DrawMark(drawing, ink, HourRim, MarkAt(angle, .09), angle, size * .0345, size * .1116, size * .006);
         }
 
         DrawEmblem(drawing, ink, TriangleRim, Midnight, MarkAt(0, .071), size / 100, new Point());
         foreach (var (hour, shape) in Numbers)
         {
-            var scale = size * .1545 / 88;
+            var scale = size * .13905 / 88;
             DrawEmblem(drawing, ink, NumberRim, shape, MarkAt(hour * 30, .105), scale, new Point(50, 43));
         }
 
@@ -110,12 +110,14 @@ public sealed class NoteClockBackground : FrameworkElement
         var handRim = CreateRim(2.6 * handRimScale);
         var handWidth = size * .032;
         var handEndRadius = handWidth / 2;
+        var pinRadius = size * .0299;
+        // The stroke extends past the hand's geometry by half its thickness.
+        var handInnerEnd = -pinRadius - handRim.Thickness / 2;
 
         drawing.PushTransform(new TranslateTransform(center.X, center.Y));
-        DrawHand(drawing, ink, _hourHand, handWidth, size * .29, size * .01, handEndRadius, handRim);
-        DrawHand(drawing, ink, _minuteHand, handWidth, size * .42, size * .01, handEndRadius, handRim);
+        DrawHand(drawing, ink, _hourHand, handWidth, size * .29, handInnerEnd, handEndRadius, handRim);
+        DrawHand(drawing, ink, _minuteHand, handWidth, size * .42, handInnerEnd, handEndRadius, handRim);
         DrawHand(drawing, handRim.Brush, _secondHand, Math.Max(1, size * .0054), size * .45, size * .07);
-        var pinRadius = size * .0299;
         drawing.DrawEllipse(handRim.Brush, null, new Point(), pinRadius, pinRadius);
         drawing.DrawEllipse(ink, null, new Point(), pinRadius * .79, pinRadius * .79);
         drawing.Pop();
@@ -142,9 +144,9 @@ public sealed class NoteClockBackground : FrameworkElement
     }
 
     private static void DrawHand(DrawingContext drawing, Brush ink, RotateTransform rotation,
-        double width, double length, double tail, double cornerRadius = 0, Pen? rim = null)
+        double width, double length, double innerEnd, double cornerRadius = 0, Pen? rim = null)
     {
-        var bounds = new Rect(-width / 2, -length, width, length + tail);
+        var bounds = new Rect(-width / 2, -length, width, length + innerEnd);
         drawing.PushTransform(rotation);
         if (rim is not null)
             drawing.DrawRoundedRectangle(null, rim, bounds, cornerRadius, cornerRadius);

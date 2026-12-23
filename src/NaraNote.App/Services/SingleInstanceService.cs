@@ -1,6 +1,8 @@
 using System.IO;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace NaraNote.App.Services;
 
@@ -38,6 +40,9 @@ internal sealed class SingleInstanceService : IDisposable
             {
                 await using var pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.Out, PipeOptions.Asynchronous);
                 await pipe.ConnectAsync(200, cancellationToken);
+                // The running instance needs foreground permission before it shows the requested file.
+                if (!string.IsNullOrWhiteSpace(filePath) && GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var serverProcessId))
+                    _ = AllowSetForegroundWindow(serverProcessId);
                 await using var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
                 await writer.WriteLineAsync(payload);
                 return true;
@@ -77,4 +82,12 @@ internal sealed class SingleInstanceService : IDisposable
         _mutex.ReleaseMutex();
         _mutex.Dispose();
     }
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint processId);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool AllowSetForegroundWindow(uint processId);
 }
