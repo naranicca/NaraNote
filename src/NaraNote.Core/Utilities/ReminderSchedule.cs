@@ -2,8 +2,45 @@ using NaraNote.Core.Models;
 
 namespace NaraNote.Core.Utilities;
 
+public sealed record ReminderOccurrence(DateTimeOffset DueUtc, string Name);
+
 public static class ReminderSchedule
 {
+    public static DateTimeOffset? NextDue(NoteData note) =>
+        note.Reminders.Where(r => r.IsEnabled).Min(r => (DateTimeOffset?)r.NextDueUtc);
+
+    public static double[] ClockMarkerAngles(NoteData note, DateTimeOffset nowUtc, TimeZoneInfo? timeZone = null)
+    {
+        var end = nowUtc.AddHours(12);
+        timeZone ??= TimeZoneInfo.Local;
+        return note.Reminders
+            .Where(r => r.IsEnabled && r.NextDueUtc > nowUtc && r.NextDueUtc <= end)
+            .Select(r => TimeZoneInfo.ConvertTime(r.NextDueUtc, timeZone))
+            .Select(local => (local.Hour % 12) * 30 + local.Minute * 0.5)
+            .Distinct().ToArray();
+    }
+
+    public static bool ShouldAutoHide(NoteData note, DateTimeOffset nowUtc) =>
+        note.AutoHideReminders && NextDue(note) > nowUtc;
+
+    public static IReadOnlyList<ReminderOccurrence> TakeDue(NoteData note, DateTimeOffset nowUtc, TimeZoneInfo? timeZone = null)
+    {
+        var due = note.Reminders.Where(r => r.IsEnabled && r.NextDueUtc <= nowUtc)
+            .OrderBy(r => r.NextDueUtc).ToList();
+        if (due.Count == 0) return [];
+
+        var occurrences = new List<ReminderOccurrence>(due.Count);
+        foreach (var reminder in due)
+        {
+            // Snapshot the alert before advancing a recurring schedule or removing a one-shot.
+            occurrences.Add(new(reminder.NextDueUtc, reminder.Name));
+            AdvanceAfterTrigger(reminder, nowUtc, timeZone);
+        }
+        var completed = due.Where(r => r.Recurrence == ReminderRecurrence.Once).ToHashSet();
+        if (completed.Count > 0) note.Reminders.RemoveAll(completed.Contains);
+        return occurrences;
+    }
+
     public static void AdvanceAfterTrigger(ReminderData reminder, DateTimeOffset nowUtc, TimeZoneInfo? timeZone = null)
     {
         if (!reminder.IsEnabled) return;

@@ -34,11 +34,11 @@ NaraNote can check GitHub Releases for updates in the background. Updates are do
 - Text, images, captions, file attachments, and ink strokes on the same note surface
 - Mouse, stylus, tablet pressure, straight-line drawing, erasing, and scribble-to-erase
 - Per-note undo and redo for objects, ink, captions, movement, and resizing
-- Reminders with one-time, daily, weekly, and selected-weekday schedules
+- Multiple reminders per note with one-time, daily, weekly, selected-weekday, and monthly schedules
 - Optional reminder auto-hide, alarm sound, foreground activation, and shake animation
 - System tray controls, configurable global shortcuts, and current-user startup registration
 - Syntax highlighting and automatic language detection for common source and markup formats
-- English, French, Spanish, Vietnamese, and Korean UI localization
+- English, French, Spanish, and Korean UI localization
 - No network access, telemetry, cloud account, or automatic update service
 
 ## Notes and windows
@@ -65,6 +65,8 @@ NaraNote uses a document surface rather than a plain WPF `TextBox`.
 - Manual syntax selection disables automatic detection for that note
 - Highlighting for C#, C/C++, Python, Lua, JSON, XML, HTML, JavaScript, CSS, Markdown, and PowerShell
 - Font family, font size, and note color settings
+- In text mode, tap to place the caret or drag a finger to select text. Drag the pen to scroll.
+- Tap toolbar buttons with one finger. Tap the note text with two fingers to open the context menu.
 
 ### Images
 
@@ -98,18 +100,15 @@ NaraNote uses a document surface rather than a plain WPF `TextBox`.
 
 ## Reminders
 
-Open the note menu and choose **Reminder...** to configure a reminder.
+Press `Ctrl+R` or click the bell to manage reminders for a note. Use **Add reminder** for another schedule. Select a row to edit it or click the **×** on that row to remove it. **OK** saves all changes together. **Cancel** discards the edits, including deletions.
 
-The bell in the note header shows the time left until the next reminder. It counts down in seconds during the last minute.
+The optional **Reminder name** appears in the list and in the center of the note when the reminder fires. Leave it blank to skip the overlay. Names can span multiple lines. Use the mouse wheel or `Page Up` and `Page Down` to read longer names. Reminders are stored in the app's local state, separately from the note body and exported files.
 
-- One-time reminder
-- Daily at the same time
-- Weekly at the same time
-- Selected weekdays at the same time
-- 12-hour or 24-hour time entry
-- Optional automatic hiding until the next reminder
-- Reminder indicator in the note header with remaining time in its tooltip
-- Alarm sound, foreground activation, and continuous shake animation until `Esc`
+- Choose a one-time, daily, weekly, selected-weekday, or monthly schedule for each reminder. The 12/24-hour format and auto-hide setting apply to the whole note.
+- The bell shows the countdown to the earliest enabled reminder and a badge for two or more saved reminders. Hover over it to see the schedules, including paused reminders.
+- With the background clock visible, solid gray dots mark enabled reminders due in the next 12 hours. Each dot sits where the hour hand will point at the scheduled time. Reminders at the same time share one dot.
+- Reminders due together on one note play the sound once and display their names together. If another reminder fires while the note is shaking, it sounds once and its name appears first.
+- While shaking, the bell shows elapsed time. Press `Esc` to acknowledge all pending alerts and resume the countdown. With auto-hide enabled, the note hides only if another reminder is scheduled.
 
 The default alarm is:
 
@@ -117,7 +116,7 @@ The default alarm is:
 C:\Windows\Media\Alarm01.wav
 ```
 
-Choose another WAV file from **Settings**. For a one-time reminder, pressing `Esc` dismisses the reminder and leaves the note visible. For a repeating auto-hidden reminder, pressing `Esc` hides the note again until its next scheduled time.
+Choose another WAV file from **Settings**.
 
 ## Language support
 
@@ -126,7 +125,6 @@ NaraNote includes:
 - English
 - French
 - Spanish
-- Vietnamese
 - Korean
 
 The default is **System default**. If the Windows UI language is unsupported, NaraNote uses English. A language can also be selected explicitly as the first item under **General settings**. Menu, dialog, tooltip, validation, and error text use the selected language.
@@ -149,6 +147,7 @@ The default is **System default**. If the Windows UI language is unsupported, Na
 | `Ctrl+0` | Restore default font size, or pen thickness in pen mode |
 | `Delete` | Delete the selected object |
 | `Esc` | Clear selection, leave drawing mode, or dismiss an active reminder |
+| `Ctrl+R` | Manage reminders for this note |
 | `F10` | Open the note menu |
 
 Default global shortcuts:

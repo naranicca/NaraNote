@@ -30,6 +30,12 @@ public partial class NoteWindow
         else if (message is WmLeftButtonUp or WmPointerUp)
             QueueReminderPressCompletion();
 
+        if (ProcessTouchMouse(message, wParam, lParam))
+        {
+            handled = true;
+            return IntPtr.Zero;
+        }
+
         if (message is not (WmPointerDown or WmPointerUpdate or WmPointerUp or WmPointerLeave or WmPointerCaptureChanged))
             return IntPtr.Zero;
 
@@ -42,7 +48,7 @@ public partial class NoteWindow
             }
             else if (GetPointerPenInfo(pointerId, out var first))
             {
-                FinishPointerTextTouch(canceled: true);
+                CancelTouch();
                 FinishPointerResize();
                 var pixel = first.Pointer.Location;
                 var windowDrag = (first.Flags & PenFlagBarrel) == 0 &&
@@ -60,9 +66,10 @@ public partial class NoteWindow
         {
             handled = ProcessPointerTitleDrag(hwnd, message, pointerId);
         }
-        else if (_pointerTextTouchId == pointerId)
+        else if (_touch?.Gesture.Contains(pointerId) == true)
         {
-            handled = ProcessPointerTextTouch(message, pointerId);
+            ProcessPointerTouch(message, pointerId, lParam);
+            handled = true;
         }
         else if (_inkPointerId == pointerId)
         {

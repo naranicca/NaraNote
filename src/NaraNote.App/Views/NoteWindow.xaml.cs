@@ -116,6 +116,7 @@ public partial class NoteWindow : Window
     private bool _observedExportExists;
     private bool _checkingExternalFile;
     private bool _reminderAnimationActive;
+    private readonly List<ReminderOccurrence> _pendingReminders = [];
     private bool _reminderPressPending;
     private int _reminderPressSequence;
     private System.Windows.Point _reminderPressStart;
@@ -124,6 +125,7 @@ public partial class NoteWindow : Window
     private readonly NoteSearchResults _searchResults = new();
     private readonly DispatcherTimer _countdownTimer = new(DispatcherPriority.Background);
     private readonly DispatcherTimer _clockTimer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
+    private long _clockMarkerMinute = -1;
     private Task _activationFileCheck = Task.CompletedTask;
     public NoteWindow(NoteData note, AppController controller)
     {
@@ -131,13 +133,13 @@ public partial class NoteWindow : Window
         InitializeComponent(); _note = note; _controller = controller; _vm = new(note, controller.ScheduleSave); DataContext = _vm;
         Stylus.SetIsFlicksEnabled(this, false);
         _countdownTimer.Tick += (_, _) => UpdateReminderCountdown();
-        _clockTimer.Tick += (_, _) => BackgroundClock.SetTime(DateTime.Now);
+        _clockTimer.Tick += (_, _) => UpdateClockTime();
         IsVisibleChanged += (_, _) =>
         {
             if (!IsVisible)
             {
                 FinishPointerResize();
-                FinishPointerTextTouch(canceled: true);
+                CancelTouch();
             }
             _controller.RefreshTaskbarProxy();
             UpdateReminderCountdown();
@@ -146,7 +148,7 @@ public partial class NoteWindow : Window
         StateChanged += (_, _) =>
         {
             if (WindowState != WindowState.Normal) FinishPointerResize();
-            if (WindowState == WindowState.Minimized) FinishPointerTextTouch(canceled: true);
+            if (WindowState == WindowState.Minimized) CancelTouch();
             UpdateBackgroundClock();
         };
         Editor.TextArea.SelectionBorder = null;
@@ -174,6 +176,7 @@ public partial class NoteWindow : Window
         AddHandler(Stylus.PreviewStylusDownEvent, new StylusDownEventHandler(Reminder_PreviewStylusDown), true);
         AddHandler(Mouse.MouseUpEvent, new MouseButtonEventHandler(Reminder_MouseUp), true);
         AddHandler(Stylus.StylusUpEvent, new StylusEventHandler(Reminder_StylusUp), true);
+        PreviewMouseWheel += Reminder_PreviewMouseWheel;
         PreviewMouseDown += SwallowPromotedPointerMouse;
         PreviewMouseMove += SwallowPromotedPointerMouse;
         PreviewMouseUp += SwallowPromotedPointerMouse;
@@ -228,6 +231,8 @@ public partial class NoteWindow : Window
         PreviewKeyUp += Window_PreviewKeyUp;
         Deactivated += (_, _) =>
         {
+            CancelTouch();
+            FinishPointerResize();
             FinishSurfaceInk();
             FinishPointerTitleDrag(canceled: true);
             ResetShiftLineMode(); FinishStylusWindowDrag(); CancelInkObjectDrag(); CancelStylusTextScroll();
@@ -303,22 +308,33 @@ public partial class NoteWindow : Window
         RefreshReminderMenu();
         UpdateExportPathDisplay();
     }
-    private string ReminderMenuHeader => UiText.Get(_note.Reminder.IsEnabled ? "ReminderEdit" : "ReminderMenu");
+    private string ReminderMenuHeader => _note.Reminders.Count == 0
+        ? UiText.Get("ReminderMenu") : UiText.Format("ManageReminders", _note.Reminders.Count);
     public void RefreshReminderMenu()
     {
         if (_reminderMenuItem is not null)
             _reminderMenuItem.Header = ReminderMenuHeader;
-        ReminderCountdown.Visibility = IsReminderDisplayActive ? Visibility.Visible : Visibility.Collapsed;
+        var count = _note.Reminders.Count;
+        ReminderBadge.Visibility = count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        ReminderCount.Text = count.ToString();
+        ReminderCountdown.Visibility = _reminderAnimationActive || ReminderSchedule.NextDue(_note) != null
+            ? Visibility.Visible : Visibility.Collapsed;
         ReminderButton.ToolTip = UiText.Get("Reminder");
         UpdateReminderCountdown();
+        if (_clockTimer.IsEnabled) UpdateClockTime(refreshMarkers: true);
         LayoutToolbar();
     }
-    private bool IsReminderDisplayActive => _note.Reminder.IsEnabled || _reminderAnimationActive;
+    private bool IsReminderDisplayActive => _note.Reminders.Count > 0 || _reminderAnimationActive;
     private void UpdateReminderCountdown()
     {
         _countdownTimer.Stop();
-        if (!IsVisible || !IsReminderDisplayActive) return;
-        var (amount, elapsed) = CurrentReminderTiming();
+        if (!IsVisible) return;
+        var elapsed = _pendingReminders.Count > 0;
+        var target = elapsed ? _pendingReminders[0].DueUtc : ReminderSchedule.NextDue(_note);
+        if (target is null) return;
+        var now = DateTimeOffset.UtcNow;
+        var amount = elapsed ? now - target.Value : target.Value - now;
+        if (elapsed && amount < TimeSpan.Zero) amount = TimeSpan.Zero;
         ReminderCountdown.Text = FormatReminderTime(amount, elapsed, compact: true);
         if (!elapsed && amount <= TimeSpan.Zero) return;
         var seconds = amount.TotalSeconds;
@@ -329,19 +345,19 @@ public partial class NoteWindow : Window
     private void ReminderButton_ToolTipOpening(object sender, ToolTipEventArgs e)
     {
         if (!IsReminderDisplayActive) return;
-        var (amount, elapsed) = CurrentReminderTiming();
-        ReminderButton.ToolTip = FormatReminderTime(amount, elapsed);
-    }
-    private (TimeSpan Amount, bool Elapsed) CurrentReminderTiming()
-    {
         var now = DateTimeOffset.UtcNow;
-        var reminder = _note.Reminder;
-        if (reminder.LastTriggeredUtc is { } triggered)
+        var lines = new List<string>();
+        foreach (var alert in _pendingReminders)
         {
-            var sinceTrigger = now - triggered;
-            return (sinceTrigger < TimeSpan.Zero ? TimeSpan.Zero : sinceTrigger, true);
+            lines.Add($"{FormatReminderTime(now - alert.DueUtc, true)}  {alert.Name}".TrimEnd());
         }
-        return (reminder.NextDueUtc - now, false);
+        foreach (var reminder in _note.Reminders.OrderByDescending(r => r.IsEnabled).ThenBy(r => r.NextDueUtc))
+        {
+            var when = ReminderDisplay.When(reminder, _note.Use24HourFormat);
+            var status = reminder.IsEnabled ? FormatReminderTime(reminder.NextDueUtc - now, false) : UiText.Get("ReminderOff");
+            lines.Add($"{when}  ·  {ReminderDisplay.Repeat(reminder)}  ·  {status}  {reminder.Name}".TrimEnd());
+        }
+        ReminderButton.ToolTip = new TextBlock { Text = string.Join(Environment.NewLine, lines), TextWrapping = TextWrapping.Wrap, MaxWidth = 420 };
     }
     private static string FormatReminderTime(TimeSpan amount, bool elapsed, bool compact = false)
     {
@@ -353,16 +369,33 @@ public partial class NoteWindow : Window
             : UiText.Format(unit + "Seconds", (int)Math.Ceiling(amount.TotalSeconds));
         return compact && elapsed ? "+" + text : text;
     }
-    public void ActivateForReminder()
+    private void UpdateReminderOverlay()
     {
-        if (_reminderAnimationActive) { StartReminderSound(); return; }
+        ReminderMessage.Text = string.Join(Environment.NewLine, _pendingReminders
+            .Select(r => r.Name).Where(name => !string.IsNullOrWhiteSpace(name)));
+        ReminderOverlay.Visibility = ReminderMessage.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ReminderMessageScroll.ScrollToTop();
+    }
+    private void Reminder_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (!ReminderOverlay.IsVisible || ReminderMessageScroll.ScrollableHeight <= 0) return;
+        ReminderMessageScroll.ScrollToVerticalOffset(ReminderMessageScroll.VerticalOffset - e.Delta * 0.5);
+        e.Handled = true;
+    }
+    public void ActivateForReminder(IReadOnlyList<ReminderOccurrence> occurrences)
+    {
+        _pendingReminders.InsertRange(0, occurrences.OrderByDescending(r => r.DueUtc));
+        UpdateReminderOverlay();
+        var alreadyActive = _reminderAnimationActive;
+        _reminderAnimationActive = true;
+        RefreshReminderMenu();
+        StartReminderSound();
+        if (alreadyActive) return;
         _reminderPressPending = false;
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Show();
         Topmost = true;
         _reminderOriginalLeft = Left;
-        _reminderAnimationActive = true;
-        StartReminderSound();
         var rotation = new RotateTransform();
         Frame.RenderTransformOrigin = new System.Windows.Point(0.5, 0.5);
         Frame.RenderTransform = rotation;
@@ -442,10 +475,12 @@ public partial class NoteWindow : Window
             rotation.BeginAnimation(RotateTransform.AngleProperty, null);
         Frame.RenderTransform = Transform.Identity;
         _reminderAnimationActive = false;
+        _pendingReminders.Clear();
+        UpdateReminderOverlay();
         StopReminderSound();
         RefreshReminderMenu();
         Topmost = _note.IsAlwaysOnTop;
-        if (applyAutoHide && _note.Reminder.IsEnabled && _note.Reminder.AutoHide)
+        if (applyAutoHide && ReminderSchedule.ShouldAutoHide(_note, DateTimeOffset.UtcNow))
             Hide();
     }
     private void Reminder_PreviewMouseDown(object sender, MouseButtonEventArgs e) => BeginReminderPress();
@@ -474,7 +509,7 @@ public partial class NoteWindow : Window
     {
         if (!_reminderPressPending) return;
         _reminderPressPending = false;
-        if (!moved && IsVisible && _note.Reminder.IsEnabled && _note.Reminder.AutoHide) Hide();
+        if (!moved && IsVisible && ReminderSchedule.ShouldAutoHide(_note, DateTimeOffset.UtcNow)) Hide();
     }
     private bool HasMovedSince(System.Windows.Point start) => Math.Abs(Left - start.X) > 2 || Math.Abs(Top - start.Y) > 2;
 
@@ -743,7 +778,7 @@ public partial class NoteWindow : Window
     {
         StopReminderAnimation(false);
         FinishPointerResize();
-        FinishPointerTextTouch(canceled: true);
+        CancelTouch();
         FinishPointerTitleDrag(canceled: true);
         CommitImeComposition();
         _note.IsOpen = false;
@@ -821,11 +856,11 @@ public partial class NoteWindow : Window
         for (var current = source; current is not null; current = VisualTreeHelper.GetParent(current)) if (current is T match) return match;
         return null;
     }
-    private bool PointerGestureActive => _pointerResizeId is not null || _pointerTextTouchId is not null || _stylusResizeActive ||
+    private bool PointerGestureActive => _pointerResizeId is not null || _touch is not null || _stylusResizeActive ||
         _stylusWindowDragActive || _inkObjectDragActive || _stylusTextScrolling;
     private void SwallowPromotedPointerMouse(object sender, MouseEventArgs e)
     {
-        if (_pointerResizeId is not null || _pointerTextTouchId is not null ||
+        if (_pointerResizeId is not null ||
             (e.StylusDevice is not null && PointerGestureActive)) e.Handled = true;
     }
     private bool IsPenDrivenMouseEvent(MouseEventArgs e) =>
@@ -1213,6 +1248,8 @@ public partial class NoteWindow : Window
         if (_reminderAnimationActive)
         {
             if (e.Key == Key.Escape) StopReminderAnimation();
+            else if (e.Key == Key.PageDown) ReminderMessageScroll.PageDown();
+            else if (e.Key == Key.PageUp) ReminderMessageScroll.PageUp();
             e.Handled = true;
             return;
         }
@@ -1953,7 +1990,18 @@ public partial class NoteWindow : Window
         var hasContent = Ink.Strokes.Count > 0 || Highlighter.Strokes.Count > 0 ||
             ObjectCanvas.Children.Count > 0 || ImeCompositionCanvas.Children.Count > 0 ||
             !string.IsNullOrWhiteSpace(Editor.Text);
-        BackgroundClock.Opacity = hasContent ? 0.19 : 1;
+        BackgroundClock.SetDimmed(hasContent);
+    }
+
+    private void UpdateClockTime(bool refreshMarkers = false)
+    {
+        var now = DateTimeOffset.UtcNow;
+        BackgroundClock.SetTime(now.LocalDateTime);
+        // Reminders are scheduled to the minute. Keep second ticks limited to hand rotation.
+        var minute = now.ToUnixTimeSeconds() / 60;
+        if (!refreshMarkers && minute == _clockMarkerMinute) return;
+        _clockMarkerMinute = minute;
+        BackgroundClock.SetReminderAngles(ReminderSchedule.ClockMarkerAngles(_note, now));
     }
 
     private void UpdateBackgroundClock()
@@ -1966,7 +2014,7 @@ public partial class NoteWindow : Window
             return;
         }
 
-        BackgroundClock.SetTime(DateTime.Now);
+        UpdateClockTime(refreshMarkers: true);
         _clockTimer.Start();
     }
 
@@ -2040,15 +2088,16 @@ public partial class NoteWindow : Window
     }
     private void Reminder_Click(object sender, RoutedEventArgs e)
     {
-        var dialog = new ReminderWindow(_note.Reminder) { Owner = this };
-        var accepted = dialog.ShowDialog() == true;
-        if (accepted) _note.Reminder = dialog.Result;
-        else _note.Reminder.Use24HourFormat = dialog.Use24HourFormat;
+        _reminderPressPending = false;
+        var dialog = new ReminderWindow(_note) { Owner = this };
+        if (dialog.ShowDialog() != true) return;
+        _note.Reminders = dialog.Result;
+        _note.AutoHideReminders = dialog.AutoHide;
+        _note.Use24HourFormat = dialog.Use24HourFormat;
         _controller.ScheduleSave();
-        if (!accepted) return;
         RefreshReminderMenu();
         _controller.CheckRemindersNow();
-        if (!_reminderAnimationActive && _note.Reminder.IsEnabled && _note.Reminder.AutoHide && _note.Reminder.NextDueUtc > DateTimeOffset.UtcNow)
+        if (!_reminderAnimationActive && ReminderSchedule.ShouldAutoHide(_note, DateTimeOffset.UtcNow))
             Hide();
     }
     private void AddSyntaxLanguageMenu(ContextMenu menu)

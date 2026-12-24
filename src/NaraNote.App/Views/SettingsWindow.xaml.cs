@@ -32,7 +32,7 @@ public partial class SettingsWindow : Window
         foreach (var (label, value) in new[]
         {
             (UiText.Get("SystemDefault"), "system"), ("English", "en"), ("Français", "fr"),
-            ("Español", "es"), ("Tiếng Việt", "vi"), ("한국어", "ko")
+            ("Español", "es"), ("한국어", "ko")
         }) LanguageBox.Items.Add(new ComboBoxItem { Content = label, Tag = value });
         LanguageBox.SelectedItem = LanguageBox.Items.OfType<ComboBoxItem>()
             .FirstOrDefault(item => string.Equals(item.Tag as string, settings.Language, StringComparison.OrdinalIgnoreCase))

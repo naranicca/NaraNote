@@ -37,7 +37,7 @@ public sealed class AppController : IDisposable
         var open = State.Notes.Where(n => n.IsOpen).ToList();
         foreach (var note in open)
         {
-            var shouldRemainHidden = note.IsHidden || ShouldAutoHideUntilReminder(note);
+            var shouldRemainHidden = note.IsHidden || ReminderSchedule.ShouldAutoHide(note, DateTimeOffset.UtcNow);
             _logger.Info("Startup", $"Creating note window {note.Id}.");
             Show(note, clearHiddenState: false);
             _logger.Info("Startup", $"Note window {note.Id} shown.");
@@ -150,10 +150,7 @@ public sealed class AppController : IDisposable
     {
         if (_reminderTimer is null) return;
         _reminderTimer.Stop();
-        var nextDue = State.Notes
-            .Where(note => note.Reminder.IsEnabled)
-            .Select(note => (DateTimeOffset?)note.Reminder.NextDueUtc)
-            .Min();
+        var nextDue = State.Notes.Min(ReminderSchedule.NextDue);
         if (nextDue is null) return;
 
         var delay = nextDue.Value - DateTimeOffset.UtcNow;
@@ -166,26 +163,18 @@ public sealed class AppController : IDisposable
     public void CheckRemindersNow()
     {
         var now = DateTimeOffset.UtcNow;
-        var due = State.Notes.Where(note => note.Reminder.IsEnabled && note.Reminder.NextDueUtc <= now).ToList();
-        if (due.Count == 0) { ScheduleNextReminderCheck(); return; }
-        foreach (var note in due)
+        var triggered = false;
+        foreach (var note in State.Notes.ToList())
         {
+            var occurrences = ReminderSchedule.TakeDue(note, now);
+            if (occurrences.Count == 0) continue;
+            triggered = true;
             Show(note);
-            if (_windows.TryGetValue(note.Id, out var window)) window.ActivateForReminder();
-            if (note.Reminder.Recurrence == ReminderRecurrence.Once)
-                note.Reminder = new ReminderData { Use24HourFormat = note.Reminder.Use24HourFormat, LastTriggeredUtc = note.Reminder.NextDueUtc };
-            else
-            {
-                note.Reminder.LastTriggeredUtc = note.Reminder.NextDueUtc;
-                NaraNote.Core.Utilities.ReminderSchedule.AdvanceAfterTrigger(note.Reminder, now);
-            }
-            if (_windows.TryGetValue(note.Id, out window)) window.RefreshReminderMenu();
+            if (_windows.TryGetValue(note.Id, out var window)) window.ActivateForReminder(occurrences);
         }
-        _ = SaveNowAsync();
+        if (triggered) _ = SaveNowAsync();
         ScheduleNextReminderCheck();
     }
-    private static bool ShouldAutoHideUntilReminder(NoteData note) =>
-        note.Reminder.IsEnabled && note.Reminder.AutoHide && note.Reminder.NextDueUtc > DateTimeOffset.UtcNow;
     private static void ClearMissingExportPath(NoteData note)
     {
         if (string.IsNullOrWhiteSpace(note.ExportFilePath) || File.Exists(note.ExportFilePath)) return;

@@ -52,6 +52,22 @@ public sealed class NoteClockBackground : FrameworkElement
     private readonly RotateTransform _hourHand = new();
     private readonly RotateTransform _minuteHand = new();
     private readonly RotateTransform _secondHand = new();
+    private double[] _reminderAngles = [];
+    private bool _dimmed;
+
+    internal void SetDimmed(bool dimmed)
+    {
+        if (_dimmed == dimmed) return;
+        _dimmed = dimmed;
+        InvalidateVisual();
+    }
+
+    internal void SetReminderAngles(double[] angles)
+    {
+        if (_reminderAngles.AsSpan().SequenceEqual(angles)) return;
+        _reminderAngles = angles;
+        InvalidateVisual();
+    }
 
     internal void SetTime(DateTime time)
     {
@@ -84,6 +100,7 @@ public sealed class NoteClockBackground : FrameworkElement
             return new Point(center.X + dx * distance, center.Y + dy * distance);
         }
 
+        if (_dimmed) drawing.PushOpacity(0.19);
         for (var minute = 0; minute < 60; minute++)
         {
             var angle = minute * 6;
@@ -121,6 +138,12 @@ public sealed class NoteClockBackground : FrameworkElement
         drawing.DrawEllipse(handRim.Brush, null, new Point(), pinRadius, pinRadius);
         drawing.DrawEllipse(ink, null, new Point(), pinRadius * .79, pinRadius * .79);
         drawing.Pop();
+        if (_dimmed) drawing.Pop();
+
+        // Keep markers legible when note content dims the clock face.
+        var markerRadius = Math.Clamp(size * .021, 3.5, 7);
+        foreach (var angle in _reminderAngles)
+            drawing.DrawEllipse(Brushes.Gray, null, MarkAt(angle, 0), markerRadius, markerRadius);
     }
 
     private static void DrawMark(DrawingContext drawing, Brush ink, Pen rim, Point position,

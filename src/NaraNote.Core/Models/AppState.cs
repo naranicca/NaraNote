@@ -56,7 +56,25 @@ public sealed class NoteData
     public bool IsAlwaysOnTop { get; set; }
     public bool HasBackgroundClock { get; set; }
     public bool IsFileParameterNote { get; set; }
-    public ReminderData Reminder { get; set; } = new();
+    public List<ReminderData> Reminders { get; set; } = [];
+    public bool AutoHideReminders { get; set; }
+    public bool Use24HourFormat { get; set; }
+
+    // Read the original single-reminder format without writing a second schedule.
+    [JsonPropertyName("Reminder"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ReminderData? LegacyReminder
+    {
+        get => null;
+        set
+        {
+            if (value is null || Reminders.Count != 0) return;
+            AutoHideReminders = value.AutoHide;
+            Use24HourFormat = value.Use24HourFormat;
+            if (!value.IsEnabled) return;
+            value.AutoHide = value.Use24HourFormat = false;
+            Reminders.Add(value);
+        }
+    }
     public DateTimeOffset LastModifiedUtc { get; set; } = DateTimeOffset.UtcNow;
     public List<NoteElement> Elements { get; set; } = [];
 }
@@ -66,14 +84,18 @@ public enum ReminderRecurrence { Once, Daily, Weekly, SelectedWeekdays, Monthly 
 public sealed class ReminderData
 {
     public bool IsEnabled { get; set; }
-    public bool AutoHide { get; set; }
+    public string Name { get; set; } = "";
     public DateTimeOffset NextDueUtc { get; set; }
-    public DateTimeOffset? LastTriggeredUtc { get; set; }
     public ReminderRecurrence Recurrence { get; set; }
     public TimeSpan TimeOfDay { get; set; }
-    public bool Use24HourFormat { get; set; }
     public List<DayOfWeek> DaysOfWeek { get; set; } = [];
     public int DayOfMonth { get; set; }
+
+    // Legacy fields consumed only by NoteData.LegacyReminder.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AutoHide { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Use24HourFormat { get; set; }
 }
 
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "$type")]
