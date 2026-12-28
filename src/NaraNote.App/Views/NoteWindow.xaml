@@ -121,7 +121,7 @@
       </Canvas>
      </Viewbox>
     </Button>
-    <Button x:Name="ReminderButton" Tag="Reminder" Style="{StaticResource HeaderButtonStyle}" Width="Auto" MinWidth="28" MaxWidth="94" Padding="2,0" ToolTip="{loc:Loc Reminder}" ToolTipOpening="ReminderButton_ToolTipOpening" Click="Reminder_Click">
+    <Button x:Name="ReminderButton" Tag="Reminder" Style="{StaticResource HeaderButtonStyle}" Width="Auto" MinWidth="28" MaxWidth="116" Padding="2,0" ToolTip="{loc:Loc Reminder}" ToolTipOpening="ReminderButton_ToolTipOpening" Click="Reminder_Click">
      <StackPanel Orientation="Horizontal">
      <Viewbox Width="14" Height="14" Stretch="Uniform"><Canvas Width="18" Height="18">
       <Path Data="M 9,2.2 C 6.2,2.2 4.5,4.5 4.5,7.3 L 4.5,10.1 C 4.5,11.2 4,12.2 3.1,13 L 2.5,13.6 L 15.5,13.6 L 14.9,13 C 14,12.2 13.5,11.2 13.5,10.1 L 13.5,7.3 C 13.5,4.5 11.8,2.2 9,2.2 Z"
@@ -131,6 +131,10 @@
             Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.6"
             StrokeStartLineCap="Round" StrokeEndLineCap="Round" Fill="Transparent"/>
      </Canvas></Viewbox>
+      <Border x:Name="ReminderBadge" Background="#FF2259A6" CornerRadius="7" Padding="3,0" MinWidth="14" Height="14"
+              Margin="0,1,1,0" VerticalAlignment="Top" Visibility="Collapsed">
+       <TextBlock x:Name="ReminderCount" Foreground="White" FontWeight="SemiBold" FontSize="10" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+      </Border>
       <TextBlock x:Name="ReminderCountdown" FontSize="11" Margin="3,0,2,0" VerticalAlignment="Center"/>
      </StackPanel>
     </Button>
@@ -216,6 +220,16 @@
      </StackPanel>
     </Border>
    </Grid>
+   <Border x:Name="ReminderOverlay" Grid.RowSpan="2" Panel.ZIndex="200" Visibility="Collapsed"
+           HorizontalAlignment="Center" VerticalAlignment="Center" Margin="12,30" MaxWidth="560"
+           CornerRadius="12" Background="#F5222835" Padding="16,12" IsHitTestVisible="False">
+    <Border.Effect><DropShadowEffect BlurRadius="12" ShadowDepth="2" Opacity="0.24"/></Border.Effect>
+    <ScrollViewer x:Name="ReminderMessageScroll" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
+                  Focusable="False">
+     <TextBlock x:Name="ReminderMessage" Foreground="White" TextAlignment="Center" TextWrapping="Wrap"
+                FontSize="19" FontWeight="SemiBold"/>
+    </ScrollViewer>
+   </Border>
   </Grid>
  </Border>
 </Window>

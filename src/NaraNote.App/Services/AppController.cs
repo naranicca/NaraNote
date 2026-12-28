@@ -24,6 +24,7 @@ public sealed class AppController : IDisposable
     private GlobalHotKeyManager? _hotKeys;
     private Guid? _lastActiveNoteId;
     private DispatcherTimer? _reminderTimer;
+    private bool _isExiting;
     public AppState State { get; private set; } = new();
     public AppController(IAppStateStore store, FileLogger logger) { _store = store; _logger = logger; }
     public void LogError(string area, Exception exception) => _logger.Error(area, exception);
@@ -37,7 +38,7 @@ public sealed class AppController : IDisposable
         var open = State.Notes.Where(n => n.IsOpen).ToList();
         foreach (var note in open)
         {
-            var shouldRemainHidden = note.IsHidden || ShouldAutoHideUntilReminder(note);
+            var shouldRemainHidden = note.IsHidden || ReminderSchedule.ShouldAutoHide(note, DateTimeOffset.UtcNow);
             _logger.Info("Startup", $"Creating note window {note.Id}.");
             Show(note, clearHiddenState: false);
             _logger.Info("Startup", $"Note window {note.Id} shown.");
@@ -148,12 +149,9 @@ public sealed class AppController : IDisposable
     }
     private void ScheduleNextReminderCheck()
     {
-        if (_reminderTimer is null) return;
+        if (_reminderTimer is null || _isExiting) return;
         _reminderTimer.Stop();
-        var nextDue = State.Notes
-            .Where(note => note.Reminder.IsEnabled)
-            .Select(note => (DateTimeOffset?)note.Reminder.NextDueUtc)
-            .Min();
+        var nextDue = State.Notes.Where(note => note.IsOpen).Min(ReminderSchedule.NextDue);
         if (nextDue is null) return;
 
         var delay = nextDue.Value - DateTimeOffset.UtcNow;
@@ -165,27 +163,21 @@ public sealed class AppController : IDisposable
     }
     public void CheckRemindersNow()
     {
+        if (_isExiting) return;
         var now = DateTimeOffset.UtcNow;
-        var due = State.Notes.Where(note => note.Reminder.IsEnabled && note.Reminder.NextDueUtc <= now).ToList();
-        if (due.Count == 0) { ScheduleNextReminderCheck(); return; }
-        foreach (var note in due)
+        var triggered = false;
+        foreach (var note in State.Notes.ToList())
         {
+            if (!note.IsOpen) continue;
+            var occurrences = ReminderSchedule.TakeDue(note, now);
+            if (occurrences.Count == 0) continue;
+            triggered = true;
             Show(note);
-            if (_windows.TryGetValue(note.Id, out var window)) window.ActivateForReminder();
-            if (note.Reminder.Recurrence == ReminderRecurrence.Once)
-                note.Reminder = new ReminderData { Use24HourFormat = note.Reminder.Use24HourFormat, LastTriggeredUtc = note.Reminder.NextDueUtc };
-            else
-            {
-                note.Reminder.LastTriggeredUtc = note.Reminder.NextDueUtc;
-                NaraNote.Core.Utilities.ReminderSchedule.AdvanceAfterTrigger(note.Reminder, now);
-            }
-            if (_windows.TryGetValue(note.Id, out window)) window.RefreshReminderMenu();
+            if (_windows.TryGetValue(note.Id, out var window)) window.ActivateForReminder(occurrences);
         }
-        _ = SaveNowAsync();
+        if (triggered) _ = SaveNowAsync();
         ScheduleNextReminderCheck();
     }
-    private static bool ShouldAutoHideUntilReminder(NoteData note) =>
-        note.Reminder.IsEnabled && note.Reminder.AutoHide && note.Reminder.NextDueUtc > DateTimeOffset.UtcNow;
     private static void ClearMissingExportPath(NoteData note)
     {
         if (string.IsNullOrWhiteSpace(note.ExportFilePath) || File.Exists(note.ExportFilePath)) return;
@@ -194,7 +186,14 @@ public sealed class AppController : IDisposable
     }
     public void Closed(NoteData note)
     {
-        note.IsOpen = false; _windows.Remove(note.Id); RefreshTaskbarProxy(); _ = SaveNowAsync();
+        _windows.Remove(note.Id);
+        if (_isExiting) return;
+
+        note.IsOpen = false;
+        note.Reminders.Clear();
+        RefreshTaskbarProxy();
+        ScheduleNextReminderCheck();
+        _ = SaveNowAsync();
         if (_windows.Count == 0 && !State.Settings.UseSystemTray) Exit();
     }
     public void ScheduleSave()
@@ -229,7 +228,18 @@ public sealed class AppController : IDisposable
         catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException) { _logger.Error("Startup", ex); }
         ScheduleSave();
     }
-    public async void Exit() { await SaveNowAsync(); Dispose(); Application.Current.Shutdown(); }
+    internal void PrepareForShutdown()
+    {
+        _isExiting = true;
+        _reminderTimer?.Stop();
+    }
+    public async void Exit()
+    {
+        if (_isExiting) return;
+        PrepareForShutdown();
+        await SaveNowAsync();
+        Application.Current.Shutdown();
+    }
     private void SetupTray()
     {
         _tray?.Dispose(); _tray = null; if (!State.Settings.UseSystemTray) return;

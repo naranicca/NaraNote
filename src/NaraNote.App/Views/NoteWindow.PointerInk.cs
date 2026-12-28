@@ -19,16 +19,25 @@ public partial class NoteWindow
     private const uint PointerFlagInContact = 0x00000004, PointerFlagPrimary = 0x00002000, PointerFlagCanceled = 0x00008000;
     private const uint PenFlagBarrel = 0x01, PenFlagInverted = 0x02, PenFlagEraser = 0x04, PenMaskPressure = 0x01;
     private uint? _inkPointerId;
+    private sealed record MarkerPen(uint Id, double Angle, PointerPenInfo First, Point Start, bool Drawing);
+    private MarkerPen? _markerPen;
     private PointerPenInfo[] _penHistory = [];
 
     private IntPtr NoteInputWndProc(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        if (message == WmCancelMode) CancelMarkerPen();
         // A native pointer contact may never raise a routed StylusDown. Release the alarm
         // before classifying the input as text, window manipulation, or ink.
         if (message is WmLeftButtonDown or WmLeftButtonDoubleClick or WmPointerDown)
             BeginReminderPress();
         else if (message is WmLeftButtonUp or WmPointerUp)
             QueueReminderPressCompletion();
+
+        if (ProcessTouchMouse(message, wParam, lParam))
+        {
+            handled = true;
+            return IntPtr.Zero;
+        }
 
         if (message is not (WmPointerDown or WmPointerUpdate or WmPointerUp or WmPointerLeave or WmPointerCaptureChanged))
             return IntPtr.Zero;
@@ -42,13 +51,15 @@ public partial class NoteWindow
             }
             else if (GetPointerPenInfo(pointerId, out var first))
             {
-                FinishPointerTextTouch(canceled: true);
+                CancelMarkerPen();
+                CancelTouch();
                 FinishPointerResize();
                 var pixel = first.Pointer.Location;
                 var windowDrag = (first.Flags & PenFlagBarrel) == 0 &&
                     (BeginPointerResize(hwnd, pointerId, pixel, touch: false) ||
                      BeginPointerTitleDrag(hwnd, pointerId, pixel, touch: false));
                 handled = windowDrag ||
+                    BeginMarkerPen(pointerId, first) ||
                     ((IsDrawingToolActive() || _stylusResizeActive) && BeginPointerInk(pointerId, first));
             }
         }
@@ -60,9 +71,27 @@ public partial class NoteWindow
         {
             handled = ProcessPointerTitleDrag(hwnd, message, pointerId);
         }
-        else if (_pointerTextTouchId == pointerId)
+        else if (_touch?.Gesture.Contains(pointerId) == true)
         {
-            handled = ProcessPointerTextTouch(message, pointerId);
+            ProcessPointerTouch(message, pointerId, lParam);
+            handled = true;
+        }
+        else if (_markerPen is { } marker && marker.Id == pointerId)
+        {
+            var flags = (uint)(wParam.ToInt64() >> 16);
+            if (message is WmPointerLeave or WmPointerCaptureChanged || (flags & PointerFlagCanceled) != 0)
+                CancelMarkerPen();
+            else if (GetPointerPenInfo(pointerId, out var sample))
+                UpdateMarkerPen(marker, sample, message == WmPointerUp);
+            else if (message == WmPointerUp)
+            {
+                // The up message still carries screen coordinates if the pen packet has expired.
+                var pixel = PointFromLParam(lParam);
+                sample.Pointer.Location = new NativePoint { X = (int)pixel.X, Y = (int)pixel.Y };
+                sample.Pointer.Time = unchecked((uint)Environment.TickCount);
+                UpdateMarkerPen(marker, sample, released: true);
+            }
+            handled = true;
         }
         else if (_inkPointerId == pointerId)
         {
@@ -81,6 +110,86 @@ public partial class NoteWindow
             }
         }
         return IntPtr.Zero;
+    }
+
+    // WM_POINTER contacts consumed here never need a WPF mouse promotion to open the editor.
+    private bool BeginMarkerPen(uint id, PointerPenInfo sample)
+    {
+        if (!_clockTimer.IsEnabled || _inkPointerId is not null || IsEraserMode || _stylusResizeActive ||
+            (sample.Flags & (PenFlagBarrel | PenFlagInverted | PenFlagEraser)) != 0 ||
+            (sample.Pointer.Flags & PointerFlagCanceled) != 0) return false;
+
+        var screen = PenScreenPoint(sample);
+        if (BackgroundClock.ReminderMarkerAt(BackgroundClock.PointFromScreen(screen)) is not { } angle ||
+            InputHitTest(PointFromScreen(screen)) is not DependencyObject hit || !Surface.IsAncestorOf(hit) ||
+            IsSearchBarElement(hit) || ObjectCanvas.IsAncestorOf(hit)) return false;
+
+        var drawing = GetDrawingCanvas() is not null;
+        if (drawing && (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ||
+            FindInkObjectAt(Surface.PointFromScreen(screen)) is not null)) return false;
+
+        CancelStylusTextScroll();
+        var start = Editor.PointFromScreen(screen);
+        _markerPen = new MarkerPen(id, angle, sample, start, drawing);
+        if (!drawing) BeginPenTextDrag(start, unchecked((int)sample.Pointer.Time));
+        return true;
+    }
+
+    private void UpdateMarkerPen(MarkerPen marker, PointerPenInfo sample, bool released)
+    {
+        if ((sample.Pointer.Flags & PointerFlagCanceled) != 0 ||
+            (sample.Flags & (PenFlagBarrel | PenFlagInverted | PenFlagEraser)) != 0)
+        {
+            CancelMarkerPen();
+            return;
+        }
+        if (!released && (sample.Pointer.Flags & PointerFlagInContact) == 0) return;
+        var screen = PenScreenPoint(sample);
+        var point = Editor.PointFromScreen(screen);
+        if (marker.Drawing)
+        {
+            // Delay the first ink point so a tap leaves no dot. A drag keeps its starting point.
+            var delta = point - marker.Start;
+            if (Math.Abs(delta.X) >= StylusTextScrollDragThreshold || Math.Abs(delta.Y) >= StylusTextScrollDragThreshold)
+            {
+                _markerPen = null;
+                if (BeginPointerInk(marker.Id, marker.First))
+                {
+                    AddPointerInkHistory(marker.Id, sample, released);
+                    if (released) EndPointerInk();
+                }
+                return;
+            }
+        }
+        else
+        {
+            // Windows already captures this pointer to the note.
+            MovePenTextDrag(point, unchecked((int)sample.Pointer.Time), captureStylus: false);
+        }
+        if (!released) return;
+        _markerPen = null;
+        if (!marker.Drawing)
+        {
+            var scrolled = _stylusTextScrolling;
+            FinishPenTextDrag();
+            if (scrolled) return;
+        }
+        if (BackgroundClock.ReminderMarkerAt(BackgroundClock.PointFromScreen(screen)) != marker.Angle) return;
+
+        // Let the pen-up message finish before a modal window takes focus.
+        _reminderPressPending = false;
+        _ = Dispatcher.InvokeAsync(() =>
+        {
+            if (_clockTimer.IsEnabled) OpenMarkerReminder(marker.Angle, Surface.PointFromScreen(screen));
+        }, System.Windows.Threading.DispatcherPriority.Input);
+    }
+
+    private void CancelMarkerPen()
+    {
+        if (_markerPen is null) return;
+        _markerPen = null;
+        CancelStylusTextScroll();
+        FinishReminderPress(moved: true);
     }
 
     private bool BeginPointerInk(uint pointerId, PointerPenInfo sample)

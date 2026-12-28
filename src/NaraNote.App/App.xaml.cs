@@ -47,5 +47,20 @@ public partial class App : System.Windows.Application
             _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle,
                 new Action(() => _ = new UpdateService(logger).CheckAsync(false)));
     }
-    protected override async void OnExit(ExitEventArgs e) { if (Controller is not null) await Controller.SaveNowAsync(); _singleInstance?.Dispose(); base.OnExit(e); }
+    protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
+    {
+        base.OnSessionEnding(e);
+        if (!e.Cancel) Controller?.PrepareForShutdown();
+    }
+
+    protected override async void OnExit(ExitEventArgs e)
+    {
+        if (Controller is not null)
+        {
+            await Controller.SaveNowAsync();
+            Controller.Dispose();
+        }
+        _singleInstance?.Dispose();
+        base.OnExit(e);
+    }
 }

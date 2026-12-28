@@ -46,8 +46,10 @@ internal sealed class UpdateService(FileLogger logger)
             var expectedDigest = asset.TryGetProperty("digest", out var digestNode) ? digestNode.GetString() : null;
             var downloaded = Path.Combine(Path.GetTempPath(), $"NaraNote-update-{Guid.NewGuid():N}.exe");
             await DownloadAndVerifyAsync(uri, downloaded, expectedDigest);
-            await ((App)Application.Current).Controller.SaveNowAsync();
+            var controller = ((App)Application.Current).Controller;
+            await controller.SaveNowAsync();
             LaunchUpdater(downloaded);
+            controller.PrepareForShutdown();
             Application.Current.Shutdown();
         }
         catch (Exception ex)

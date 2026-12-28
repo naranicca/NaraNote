@@ -116,6 +116,7 @@ public partial class NoteWindow : Window
     private bool _observedExportExists;
     private bool _checkingExternalFile;
     private bool _reminderAnimationActive;
+    private readonly List<ReminderOccurrence> _pendingReminders = [];
     private bool _reminderPressPending;
     private int _reminderPressSequence;
     private System.Windows.Point _reminderPressStart;
@@ -124,6 +125,12 @@ public partial class NoteWindow : Window
     private readonly NoteSearchResults _searchResults = new();
     private readonly DispatcherTimer _countdownTimer = new(DispatcherPriority.Background);
     private readonly DispatcherTimer _clockTimer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
+    private readonly DispatcherTimer _markerHoverTimer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(350) };
+    private double? _hoveredMarkerAngle;
+    private double? _pressedMarkerAngle;
+    private System.Windows.Controls.ToolTip? _markerToolTip;
+    private long _clockMarkerMinute = -1;
+    private DateTimeOffset? _clockNextReminderUtc;
     private Task _activationFileCheck = Task.CompletedTask;
     public NoteWindow(NoteData note, AppController controller)
     {
@@ -131,13 +138,21 @@ public partial class NoteWindow : Window
         InitializeComponent(); _note = note; _controller = controller; _vm = new(note, controller.ScheduleSave); DataContext = _vm;
         Stylus.SetIsFlicksEnabled(this, false);
         _countdownTimer.Tick += (_, _) => UpdateReminderCountdown();
-        _clockTimer.Tick += (_, _) => BackgroundClock.SetTime(DateTime.Now);
+        _clockTimer.Tick += (_, _) => UpdateClockTime();
+        _markerHoverTimer.Tick += (_, _) => ShowMarkerToolTip();
+        Surface.AddHandler(Mouse.QueryCursorEvent, new QueryCursorEventHandler(Surface_MarkerQueryCursor), true);
+        Surface.PreviewMouseMove += Surface_MarkerMouseMove;
+        Surface.PreviewMouseLeftButtonDown += Surface_MarkerMouseDown;
+        Surface.PreviewMouseLeftButtonUp += Surface_MarkerMouseUp;
+        Surface.LostMouseCapture += (_, _) => { if (!Surface.IsMouseCaptured) _pressedMarkerAngle = null; };
+        Surface.MouseLeave += (_, _) => ClearMarkerHover();
+        BackgroundClock.SizeChanged += (_, _) => ClearMarkerHover();
         IsVisibleChanged += (_, _) =>
         {
             if (!IsVisible)
             {
                 FinishPointerResize();
-                FinishPointerTextTouch(canceled: true);
+                CancelTouch();
             }
             _controller.RefreshTaskbarProxy();
             UpdateReminderCountdown();
@@ -146,7 +161,7 @@ public partial class NoteWindow : Window
         StateChanged += (_, _) =>
         {
             if (WindowState != WindowState.Normal) FinishPointerResize();
-            if (WindowState == WindowState.Minimized) FinishPointerTextTouch(canceled: true);
+            if (WindowState == WindowState.Minimized) CancelTouch();
             UpdateBackgroundClock();
         };
         Editor.TextArea.SelectionBorder = null;
@@ -174,6 +189,7 @@ public partial class NoteWindow : Window
         AddHandler(Stylus.PreviewStylusDownEvent, new StylusDownEventHandler(Reminder_PreviewStylusDown), true);
         AddHandler(Mouse.MouseUpEvent, new MouseButtonEventHandler(Reminder_MouseUp), true);
         AddHandler(Stylus.StylusUpEvent, new StylusEventHandler(Reminder_StylusUp), true);
+        PreviewMouseWheel += Reminder_PreviewMouseWheel;
         PreviewMouseDown += SwallowPromotedPointerMouse;
         PreviewMouseMove += SwallowPromotedPointerMouse;
         PreviewMouseUp += SwallowPromotedPointerMouse;
@@ -228,6 +244,10 @@ public partial class NoteWindow : Window
         PreviewKeyUp += Window_PreviewKeyUp;
         Deactivated += (_, _) =>
         {
+            ClearMarkerHover();
+            CancelMarkerPen();
+            CancelTouch();
+            FinishPointerResize();
             FinishSurfaceInk();
             FinishPointerTitleDrag(canceled: true);
             ResetShiftLineMode(); FinishStylusWindowDrag(); CancelInkObjectDrag(); CancelStylusTextScroll();
@@ -303,22 +323,34 @@ public partial class NoteWindow : Window
         RefreshReminderMenu();
         UpdateExportPathDisplay();
     }
-    private string ReminderMenuHeader => UiText.Get(_note.Reminder.IsEnabled ? "ReminderEdit" : "ReminderMenu");
+    private string ReminderMenuHeader => _note.Reminders.Count == 0
+        ? UiText.Get("ReminderMenu") : UiText.Format("ManageReminders", _note.Reminders.Count);
     public void RefreshReminderMenu()
     {
+        ClearMarkerHover();
         if (_reminderMenuItem is not null)
             _reminderMenuItem.Header = ReminderMenuHeader;
-        ReminderCountdown.Visibility = IsReminderDisplayActive ? Visibility.Visible : Visibility.Collapsed;
+        var count = _note.Reminders.Count;
+        ReminderBadge.Visibility = count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        ReminderCount.Text = count.ToString();
+        ReminderCountdown.Visibility = _reminderAnimationActive || ReminderSchedule.NextDue(_note) != null
+            ? Visibility.Visible : Visibility.Collapsed;
         ReminderButton.ToolTip = UiText.Get("Reminder");
         UpdateReminderCountdown();
+        if (_clockTimer.IsEnabled) UpdateClockTime(refreshMarkers: true);
         LayoutToolbar();
     }
-    private bool IsReminderDisplayActive => _note.Reminder.IsEnabled || _reminderAnimationActive;
+    private bool IsReminderDisplayActive => _note.Reminders.Count > 0 || _reminderAnimationActive;
     private void UpdateReminderCountdown()
     {
         _countdownTimer.Stop();
-        if (!IsVisible || !IsReminderDisplayActive) return;
-        var (amount, elapsed) = CurrentReminderTiming();
+        if (!IsVisible) return;
+        var elapsed = _pendingReminders.Count > 0;
+        var target = elapsed ? _pendingReminders[0].DueUtc : ReminderSchedule.NextDue(_note);
+        if (target is null) return;
+        var now = DateTimeOffset.UtcNow;
+        var amount = elapsed ? now - target.Value : target.Value - now;
+        if (elapsed && amount < TimeSpan.Zero) amount = TimeSpan.Zero;
         ReminderCountdown.Text = FormatReminderTime(amount, elapsed, compact: true);
         if (!elapsed && amount <= TimeSpan.Zero) return;
         var seconds = amount.TotalSeconds;
@@ -329,19 +361,19 @@ public partial class NoteWindow : Window
     private void ReminderButton_ToolTipOpening(object sender, ToolTipEventArgs e)
     {
         if (!IsReminderDisplayActive) return;
-        var (amount, elapsed) = CurrentReminderTiming();
-        ReminderButton.ToolTip = FormatReminderTime(amount, elapsed);
-    }
-    private (TimeSpan Amount, bool Elapsed) CurrentReminderTiming()
-    {
         var now = DateTimeOffset.UtcNow;
-        var reminder = _note.Reminder;
-        if (reminder.LastTriggeredUtc is { } triggered)
+        var lines = new List<string>();
+        foreach (var alert in _pendingReminders)
         {
-            var sinceTrigger = now - triggered;
-            return (sinceTrigger < TimeSpan.Zero ? TimeSpan.Zero : sinceTrigger, true);
+            lines.Add($"{FormatReminderTime(now - alert.DueUtc, true)}  {alert.Name}".TrimEnd());
         }
-        return (reminder.NextDueUtc - now, false);
+        foreach (var reminder in _note.Reminders.OrderByDescending(r => r.IsEnabled).ThenBy(r => r.NextDueUtc))
+        {
+            var when = ReminderDisplay.When(reminder, _note.Use24HourFormat);
+            var status = reminder.IsEnabled ? FormatReminderTime(reminder.NextDueUtc - now, false) : UiText.Get("ReminderOff");
+            lines.Add($"{when}  ·  {ReminderDisplay.Repeat(reminder)}  ·  {status}  {reminder.Name}".TrimEnd());
+        }
+        ReminderButton.ToolTip = new TextBlock { Text = string.Join(Environment.NewLine, lines), TextWrapping = TextWrapping.Wrap, MaxWidth = 420 };
     }
     private static string FormatReminderTime(TimeSpan amount, bool elapsed, bool compact = false)
     {
@@ -353,16 +385,33 @@ public partial class NoteWindow : Window
             : UiText.Format(unit + "Seconds", (int)Math.Ceiling(amount.TotalSeconds));
         return compact && elapsed ? "+" + text : text;
     }
-    public void ActivateForReminder()
+    private void UpdateReminderOverlay()
     {
-        if (_reminderAnimationActive) { StartReminderSound(); return; }
+        ReminderMessage.Text = string.Join(Environment.NewLine, _pendingReminders
+            .Select(r => r.Name).Where(name => !string.IsNullOrWhiteSpace(name)));
+        ReminderOverlay.Visibility = ReminderMessage.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ReminderMessageScroll.ScrollToTop();
+    }
+    private void Reminder_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (!ReminderOverlay.IsVisible || ReminderMessageScroll.ScrollableHeight <= 0) return;
+        ReminderMessageScroll.ScrollToVerticalOffset(ReminderMessageScroll.VerticalOffset - e.Delta * 0.5);
+        e.Handled = true;
+    }
+    public void ActivateForReminder(IReadOnlyList<ReminderOccurrence> occurrences)
+    {
+        _pendingReminders.InsertRange(0, occurrences.OrderByDescending(r => r.DueUtc));
+        UpdateReminderOverlay();
+        var alreadyActive = _reminderAnimationActive;
+        _reminderAnimationActive = true;
+        RefreshReminderMenu();
+        StartReminderSound();
+        if (alreadyActive) return;
         _reminderPressPending = false;
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Show();
         Topmost = true;
         _reminderOriginalLeft = Left;
-        _reminderAnimationActive = true;
-        StartReminderSound();
         var rotation = new RotateTransform();
         Frame.RenderTransformOrigin = new System.Windows.Point(0.5, 0.5);
         Frame.RenderTransform = rotation;
@@ -442,16 +491,19 @@ public partial class NoteWindow : Window
             rotation.BeginAnimation(RotateTransform.AngleProperty, null);
         Frame.RenderTransform = Transform.Identity;
         _reminderAnimationActive = false;
+        _pendingReminders.Clear();
+        UpdateReminderOverlay();
         StopReminderSound();
         RefreshReminderMenu();
         Topmost = _note.IsAlwaysOnTop;
-        if (applyAutoHide && _note.Reminder.IsEnabled && _note.Reminder.AutoHide)
+        if (applyAutoHide && ReminderSchedule.ShouldAutoHide(_note, DateTimeOffset.UtcNow))
             Hide();
     }
     private void Reminder_PreviewMouseDown(object sender, MouseButtonEventArgs e) => BeginReminderPress();
     private void Reminder_PreviewStylusDown(object sender, StylusDownEventArgs e) => BeginReminderPress();
     private void BeginReminderPress()
     {
+        ClearMarkerHover();
         if (!_reminderAnimationActive) return;
         StopReminderAnimation(applyAutoHide: false);
         _reminderPressStart = new System.Windows.Point(Left, Top);
@@ -474,7 +526,7 @@ public partial class NoteWindow : Window
     {
         if (!_reminderPressPending) return;
         _reminderPressPending = false;
-        if (!moved && IsVisible && _note.Reminder.IsEnabled && _note.Reminder.AutoHide) Hide();
+        if (!moved && IsVisible && ReminderSchedule.ShouldAutoHide(_note, DateTimeOffset.UtcNow)) Hide();
     }
     private bool HasMovedSince(System.Windows.Point start) => Math.Abs(Left - start.X) > 2 || Math.Abs(Top - start.Y) > 2;
 
@@ -487,36 +539,43 @@ public partial class NoteWindow : Window
     private void Editor_PreviewStylusDown(object sender, StylusDownEventArgs e)
     {
         if (!IsPenStylusDevice(e.StylusDevice)) return;
+        BeginPenTextDrag(e.GetPosition(Editor), e.Timestamp);
+    }
+    private void BeginPenTextDrag(System.Windows.Point point, int timestamp)
+    {
         StopTextScrollInertia();
         _stylusTextDragActive = true;
         _stylusTextScrolling = false;
-        _stylusTextDragStart = e.GetPosition(Editor);
+        _stylusTextDragStart = point;
         _stylusTextScrollStartVerticalOffset = Editor.VerticalOffset;
         _stylusTextScrollStartHorizontalOffset = Editor.HorizontalOffset;
         _stylusScrollLastPoint = _stylusTextDragStart;
-        _stylusScrollLastTimestamp = e.Timestamp;
+        _stylusScrollLastTimestamp = timestamp;
         _stylusScrollVelocity = default;
     }
     private void Editor_PreviewStylusMove(object sender, StylusEventArgs e)
     {
         if (!_stylusTextDragActive) return;
-        var point = e.GetPosition(Editor);
+        MovePenTextDrag(e.GetPosition(Editor), e.Timestamp, captureStylus: true);
+        if (_stylusTextScrolling) e.Handled = true;
+    }
+    private void MovePenTextDrag(System.Windows.Point point, int timestamp, bool captureStylus)
+    {
         var delta = point - _stylusTextDragStart;
         if (!_stylusTextScrolling)
         {
             if (Math.Abs(delta.X) < StylusTextScrollDragThreshold && Math.Abs(delta.Y) < StylusTextScrollDragThreshold)
             {
-                _stylusScrollLastPoint = point; _stylusScrollLastTimestamp = e.Timestamp;
+                _stylusScrollLastPoint = point; _stylusScrollLastTimestamp = timestamp;
                 return;
             }
             _stylusTextScrolling = true;
             Editor.TextArea.ClearSelection();
-            Stylus.Capture(Editor, CaptureMode.SubTree);
+            if (captureStylus) Stylus.Capture(Editor, CaptureMode.SubTree);
         }
         Editor.ScrollToVerticalOffset(_stylusTextScrollStartVerticalOffset - delta.Y);
         Editor.ScrollToHorizontalOffset(_stylusTextScrollStartHorizontalOffset - delta.X);
-        UpdateStylusScrollVelocity(point, e.Timestamp);
-        e.Handled = true;
+        UpdateStylusScrollVelocity(point, timestamp);
     }
     private void UpdateStylusScrollVelocity(System.Windows.Point point, int timestamp)
     {
@@ -531,6 +590,12 @@ public partial class NoteWindow : Window
     private void Editor_PreviewStylusUp(object sender, StylusEventArgs e)
     {
         if (!_stylusTextDragActive) return;
+        FinishPenTextDrag();
+        // Keep PreviewStylusUp unhandled. WPF's pointer stack expects a touch device
+        // when promoting a handled stylus up, but a pen does not have one.
+    }
+    private void FinishPenTextDrag()
+    {
         _stylusTextDragActive = false;
         if (!_stylusTextScrolling) return;
         _stylusTextScrolling = false;
@@ -539,10 +604,6 @@ public partial class NoteWindow : Window
         Editor.TextArea.ClearSelection();
         BeginTextScrollInertia(_stylusScrollVelocity);
         FinishReminderPress(moved: true);
-        // Do not set e.Handled on a pen PreviewStylusUp. On the WM_POINTER stylus stack (EnablePointerSupport), WPF's
-        // PointerLogic.PromotePreviewToMain reads PointerStylusDevice.TouchDevice, which is null for a pen, whenever
-        // PreviewStylusUp is handled, and throws NullReferenceException. Every pen-up handler in this window follows
-        // this rule; the MouseUp that WPF then promotes finds the drag already finished and does nothing.
     }
     private void CancelStylusTextScroll()
     {
@@ -743,10 +804,9 @@ public partial class NoteWindow : Window
     {
         StopReminderAnimation(false);
         FinishPointerResize();
-        FinishPointerTextTouch(canceled: true);
+        CancelTouch();
         FinishPointerTitleDrag(canceled: true);
         CommitImeComposition();
-        _note.IsOpen = false;
         base.OnClosing(e);
     }
     protected override void OnClosed(EventArgs e)
@@ -754,6 +814,7 @@ public partial class NoteWindow : Window
         FinishSurfaceInk();
         _countdownTimer.Stop();
         _clockTimer.Stop();
+        ClearMarkerHover();
         StopTextScrollInertia();
         EndImeComposition();
         if (_imeHwndSource is not null)
@@ -821,11 +882,11 @@ public partial class NoteWindow : Window
         for (var current = source; current is not null; current = VisualTreeHelper.GetParent(current)) if (current is T match) return match;
         return null;
     }
-    private bool PointerGestureActive => _pointerResizeId is not null || _pointerTextTouchId is not null || _stylusResizeActive ||
+    private bool PointerGestureActive => _pointerResizeId is not null || _markerPen is not null || _touch is not null || _stylusResizeActive ||
         _stylusWindowDragActive || _inkObjectDragActive || _stylusTextScrolling;
     private void SwallowPromotedPointerMouse(object sender, MouseEventArgs e)
     {
-        if (_pointerResizeId is not null || _pointerTextTouchId is not null ||
+        if (_pointerResizeId is not null ||
             (e.StylusDevice is not null && PointerGestureActive)) e.Handled = true;
     }
     private bool IsPenDrivenMouseEvent(MouseEventArgs e) =>
@@ -1139,6 +1200,7 @@ public partial class NoteWindow : Window
     }
     private void Window_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
+        ClearMarkerHover();
         var modifiers = Keyboard.Modifiers;
         var ctrl = modifiers.HasFlag(ModifierKeys.Control);
         var shift = modifiers.HasFlag(ModifierKeys.Shift);
@@ -1200,7 +1262,7 @@ public partial class NoteWindow : Window
         if (modifiers == ModifierKeys.Control && e.Key == Key.R)
         {
             if (_reminderAnimationActive) StopReminderAnimation(false);
-            Reminder_Click(this, new RoutedEventArgs());
+            EditReminders(startWithNewReminder: true);
             e.Handled = true;
             return;
         }
@@ -1213,6 +1275,8 @@ public partial class NoteWindow : Window
         if (_reminderAnimationActive)
         {
             if (e.Key == Key.Escape) StopReminderAnimation();
+            else if (e.Key == Key.PageDown) ReminderMessageScroll.PageDown();
+            else if (e.Key == Key.PageUp) ReminderMessageScroll.PageUp();
             e.Handled = true;
             return;
         }
@@ -1953,7 +2017,135 @@ public partial class NoteWindow : Window
         var hasContent = Ink.Strokes.Count > 0 || Highlighter.Strokes.Count > 0 ||
             ObjectCanvas.Children.Count > 0 || ImeCompositionCanvas.Children.Count > 0 ||
             !string.IsNullOrWhiteSpace(Editor.Text);
-        BackgroundClock.Opacity = hasContent ? 0.19 : 1;
+        BackgroundClock.SetDimmed(hasContent);
+    }
+
+    private double? MarkerAtMouse(MouseEventArgs e)
+    {
+        // Some drivers expose a pen tap as a promoted mouse click. Touch has its own gestures.
+        if (!_clockTimer.IsEnabled || PointerGestureActive ||
+            (e.StylusDevice is not null && !IsPenStylusDevice(e.StylusDevice)) ||
+            e.RightButton != MouseButtonState.Released || e.MiddleButton != MouseButtonState.Released ||
+            IsOverSearchBar(e) || e.OriginalSource is DependencyObject source && ObjectCanvas.IsAncestorOf(source))
+            return null;
+        return BackgroundClock.ReminderMarkerAt(e.GetPosition(BackgroundClock));
+    }
+
+    private void Surface_MarkerQueryCursor(object sender, QueryCursorEventArgs e)
+    {
+        if (e.LeftButton == MouseButtonState.Pressed && _pressedMarkerAngle is null) return;
+        if (MarkerAtMouse(e) is null) return;
+        e.Cursor = Cursors.Hand;
+        e.Handled = true;
+    }
+
+    private void Surface_MarkerMouseMove(object sender, MouseEventArgs e)
+    {
+        if (_pressedMarkerAngle is { } pressed)
+        {
+            if (MarkerAtMouse(e) != pressed) Surface.ReleaseMouseCapture();
+            return;
+        }
+        var angle = e.LeftButton == MouseButtonState.Released ? MarkerAtMouse(e) : null;
+        if (_hoveredMarkerAngle == angle) return;
+        ClearMarkerHover();
+        if (angle is null) return;
+        _hoveredMarkerAngle = angle;
+        _markerHoverTimer.Start();
+    }
+
+    private void Surface_MarkerMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (MarkerAtMouse(e) is not { } angle || !Surface.CaptureMouse()) return;
+        _pressedMarkerAngle = angle;
+        e.Handled = true;
+    }
+
+    private void Surface_MarkerMouseUp(object sender, MouseButtonEventArgs e)
+    {
+        if (_pressedMarkerAngle is not { } angle) return;
+        e.Handled = true;
+        var releasedAngle = MarkerAtMouse(e);
+        _pressedMarkerAngle = null;
+        Surface.ReleaseMouseCapture();
+        if (releasedAngle != angle) return;
+        OpenMarkerReminder(angle);
+    }
+
+    private void OpenMarkerReminder(double angle, System.Windows.Point? penPosition = null)
+    {
+        var reminders = ReminderSchedule.RemindersAtClockMarker(_note, DateTimeOffset.UtcNow, angle).ToArray();
+        if (reminders.Length == 0) return;
+        if (reminders.Length == 1)
+        {
+            EditReminders(reminders[0]);
+            return;
+        }
+
+        var menu = new ContextMenu { PlacementTarget = Surface, Placement = PlacementMode.MousePoint };
+        if (penPosition is { } point)
+        {
+            menu.Placement = PlacementMode.RelativePoint;
+            menu.HorizontalOffset = point.X;
+            menu.VerticalOffset = point.Y;
+        }
+        foreach (var reminder in reminders)
+        {
+            var item = new MenuItem
+            {
+                Header = new TextBlock { Text = MarkerLabel(reminder), MaxWidth = 360, TextTrimming = TextTrimming.CharacterEllipsis }
+            };
+            item.Click += (_, _) =>
+            {
+                if (ReminderSchedule.RemindersAtClockMarker(_note, DateTimeOffset.UtcNow, angle).Contains(reminder))
+                    EditReminders(reminder);
+            };
+            menu.Items.Add(item);
+        }
+        menu.IsOpen = true;
+    }
+
+    private string MarkerLabel(ReminderData reminder) =>
+        $"{ReminderDisplay.Time(reminder, _note.Use24HourFormat)}  {reminder.Name}".TrimEnd();
+
+    private void ShowMarkerToolTip()
+    {
+        _markerHoverTimer.Stop();
+        if (_hoveredMarkerAngle is not { } angle) return;
+        var lines = ReminderSchedule.RemindersAtClockMarker(_note, DateTimeOffset.UtcNow, angle).Select(MarkerLabel);
+        var text = string.Join(Environment.NewLine, lines);
+        if (text.Length == 0) return;
+        _markerToolTip ??= new System.Windows.Controls.ToolTip
+        {
+            PlacementTarget = Surface, Placement = PlacementMode.Mouse, IsHitTestVisible = false
+        };
+        _markerToolTip.Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, MaxWidth = 420 };
+        _markerToolTip.IsOpen = true;
+    }
+
+    private void ClearMarkerHover()
+    {
+        _markerHoverTimer.Stop();
+        _hoveredMarkerAngle = null;
+        if (_markerToolTip is not null) _markerToolTip.IsOpen = false;
+    }
+
+    private void UpdateClockTime(bool refreshMarkers = false)
+    {
+        var now = DateTimeOffset.UtcNow;
+        // Refresh the target when it expires, including saved schedules with seconds.
+        var minute = now.ToUnixTimeSeconds() / 60;
+        if (refreshMarkers || minute != _clockMarkerMinute || _clockNextReminderUtc <= now)
+        {
+            _clockMarkerMinute = minute;
+            var (angles, nextDueUtc) = ReminderSchedule.ClockReminders(_note, now);
+            if (_hoveredMarkerAngle is { } angle && !angles.Contains(angle)) ClearMarkerHover();
+            // Keep the markers visible, but wait for acknowledgement before starting the next sector.
+            _clockNextReminderUtc = _reminderAnimationActive ? null : nextDueUtc;
+            double? nextAngle = _clockNextReminderUtc is { } due ? ReminderSchedule.HourHandAngle(due.LocalDateTime) : null;
+            BackgroundClock.SetReminderAngles(angles, nextAngle);
+        }
+        BackgroundClock.SetTime(now.LocalDateTime, _clockNextReminderUtc - now);
     }
 
     private void UpdateBackgroundClock()
@@ -1962,11 +2154,13 @@ public partial class NoteWindow : Window
         BackgroundClock.Visibility = _note.HasBackgroundClock ? Visibility.Visible : Visibility.Collapsed;
         if (!_note.HasBackgroundClock || !IsVisible || WindowState == WindowState.Minimized)
         {
+            CancelMarkerPen();
+            ClearMarkerHover();
             _clockTimer.Stop();
             return;
         }
 
-        BackgroundClock.SetTime(DateTime.Now);
+        UpdateClockTime(refreshMarkers: true);
         _clockTimer.Start();
     }
 
@@ -2038,17 +2232,19 @@ public partial class NoteWindow : Window
         };
         return menu;
     }
-    private void Reminder_Click(object sender, RoutedEventArgs e)
+    private void Reminder_Click(object sender, RoutedEventArgs e) => EditReminders();
+    private void EditReminders(ReminderData? selectedReminder = null, bool startWithNewReminder = false)
     {
-        var dialog = new ReminderWindow(_note.Reminder) { Owner = this };
-        var accepted = dialog.ShowDialog() == true;
-        if (accepted) _note.Reminder = dialog.Result;
-        else _note.Reminder.Use24HourFormat = dialog.Use24HourFormat;
+        _reminderPressPending = false;
+        var dialog = new ReminderWindow(_note, selectedReminder, startWithNewReminder) { Owner = this };
+        if (dialog.ShowDialog() != true) return;
+        _note.Reminders = dialog.Result;
+        _note.AutoHideReminders = dialog.AutoHide;
+        _note.Use24HourFormat = dialog.Use24HourFormat;
         _controller.ScheduleSave();
-        if (!accepted) return;
         RefreshReminderMenu();
         _controller.CheckRemindersNow();
-        if (!_reminderAnimationActive && _note.Reminder.IsEnabled && _note.Reminder.AutoHide && _note.Reminder.NextDueUtc > DateTimeOffset.UtcNow)
+        if (!_reminderAnimationActive && ReminderSchedule.ShouldAutoHide(_note, DateTimeOffset.UtcNow))
             Hide();
     }
     private void AddSyntaxLanguageMenu(ContextMenu menu)
