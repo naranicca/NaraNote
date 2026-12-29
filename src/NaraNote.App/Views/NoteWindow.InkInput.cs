@@ -15,7 +15,8 @@ public partial class NoteWindow
     private Stroke? _liveStroke;
     private IncrementalStrokeHitTester? _inkEraser;
     private IncrementalStrokeHitTester? _highlighterEraser;
-    private bool _mouseErasing;
+    private IncrementalStrokeHitTester? _textEraser;
+    private bool _mouseInkActive;
 
     private bool IsEraserMode => Ink.EditingMode == InkCanvasEditingMode.EraseByStroke;
 
@@ -38,7 +39,7 @@ public partial class NoteWindow
         Surface.PreviewMouseUp += Surface_InkMouseUp;
         Surface.LostMouseCapture += (_, e) =>
         {
-            if (ReferenceEquals(e.OriginalSource, Surface) && _mouseErasing)
+            if (ReferenceEquals(e.OriginalSource, Surface) && _mouseInkActive)
                 FinishSurfaceInk();
         };
         Ink.LostStylusCapture += (_, e) =>
@@ -145,6 +146,7 @@ public partial class NoteWindow
             stroke.StylusPoints.Add(points);
             return;
         }
+        if (canvas == Highlighter && TryAppendTextHighlight(points)) return;
         _liveStroke = new Stroke(points, canvas.DefaultDrawingAttributes.Clone());
         canvas.Strokes.Add(_liveStroke);
     }
@@ -153,6 +155,7 @@ public partial class NoteWindow
     {
         _inkEraser = CreateEraser(Ink);
         _highlighterEraser = CreateEraser(Highlighter);
+        _textEraser = _textHighlights.CreateEraser(Highlighter, Highlighter.EraserShape, () => _vm.Touch());
     }
 
     private IncrementalStrokeHitTester CreateEraser(InkCanvas canvas)
@@ -169,13 +172,27 @@ public partial class NoteWindow
     private void AddEraserPacket(StylusEventArgs e)
     {
         _inkEraser?.AddPoints(e.GetStylusPoints(Ink));
-        _highlighterEraser?.AddPoints(e.GetStylusPoints(Highlighter));
+        var points = e.GetStylusPoints(Highlighter);
+        _highlighterEraser?.AddPoints(points);
+        _textEraser?.AddPoints(points);
     }
 
-    private void AddMouseEraserPoint(MouseEventArgs e)
+    private void AddMouseInkPoint(MouseEventArgs e)
     {
+        if (_strokeCanvas == Highlighter)
+        {
+            var point = e.GetPosition(Highlighter);
+            AppendPenPoints(Highlighter, [new StylusPoint(point.X, point.Y)], penUp: false);
+            return;
+        }
         _inkEraser?.AddPoint(e.GetPosition(Ink));
-        _highlighterEraser?.AddPoint(e.GetPosition(Highlighter));
+        AddHighlighterEraserPoint(e.GetPosition(Highlighter));
+    }
+
+    private void AddHighlighterEraserPoint(System.Windows.Point point)
+    {
+        _highlighterEraser?.AddPoint(point);
+        _textEraser?.AddPoint(point);
     }
 
     private bool SwallowInkMouse(MouseEventArgs e)
@@ -188,27 +205,33 @@ public partial class NoteWindow
 
     private void Surface_InkMouseDown(object sender, MouseButtonEventArgs e)
     {
-        if (SwallowInkMouse(e) || !IsEraserMode || IsOverSearchBar(e) || e.ChangedButton != MouseButton.Left) return;
+        if (SwallowInkMouse(e) || IsOverSearchBar(e) || e.ChangedButton != MouseButton.Left) return;
+        if (!IsEraserMode && Highlighter.EditingMode != InkCanvasEditingMode.Ink) return;
         FinishSurfaceInk();
         if (!Surface.CaptureMouse()) return;
-        _mouseErasing = true;
-        BeginErasing();
-        AddMouseEraserPoint(e);
+        _mouseInkActive = true;
+        if (IsEraserMode) BeginErasing();
+        else
+        {
+            _strokeCanvas = Highlighter;
+            _inkInputActive = true;
+        }
+        AddMouseInkPoint(e);
         e.Handled = true;
     }
 
     private void Surface_InkMouseMove(object sender, MouseEventArgs e)
     {
-        if (SwallowInkMouse(e) || !_mouseErasing) return;
-        if (e.LeftButton == MouseButtonState.Pressed) AddMouseEraserPoint(e);
+        if (SwallowInkMouse(e) || !_mouseInkActive) return;
+        if (e.LeftButton == MouseButtonState.Pressed) AddMouseInkPoint(e);
         else FinishSurfaceInk();
         e.Handled = true;
     }
 
     private void Surface_InkMouseUp(object sender, MouseButtonEventArgs e)
     {
-        if (SwallowInkMouse(e) || !_mouseErasing || e.ChangedButton != MouseButton.Left) return;
-        AddMouseEraserPoint(e);
+        if (SwallowInkMouse(e) || !_mouseInkActive || e.ChangedButton != MouseButton.Left) return;
+        AddMouseInkPoint(e);
         FinishSurfaceInk();
         FinishReminderPress(moved: false);
         e.Handled = true;
@@ -226,20 +249,26 @@ public partial class NoteWindow
         var canvas = _strokeCanvas;
         var stroke = _liveStroke;
         var erasing = _inkEraser is not null;
-        var mouseErasing = _mouseErasing;
+        var mouseInkActive = _mouseInkActive;
         if (pen is null && canvas is null && stroke is null && !erasing) return;
 
         _surfaceInkPen = null;
-        _mouseErasing = false;
+        _mouseInkActive = false;
         _strokeCanvas = null;
         _liveStroke = null;
         _inkEraser?.EndHitTesting();
         _highlighterEraser?.EndHitTesting();
-        _inkEraser = _highlighterEraser = null;
+        _textEraser?.EndHitTesting();
+        _inkEraser = _highlighterEraser = _textEraser = null;
         _inkInputActive = false;
 
         if (pen?.Captured == Surface) pen.Capture(null);
-        if (mouseErasing && Surface.IsMouseCaptured) Surface.ReleaseMouseCapture();
+        if (mouseInkActive && Surface.IsMouseCaptured) Surface.ReleaseMouseCapture();
+        if (_highlightRows.Count > 0)
+        {
+            FinishTextHighlight(discardStroke);
+            return;
+        }
         if (stroke is null) return;
         if (discardStroke)
         {

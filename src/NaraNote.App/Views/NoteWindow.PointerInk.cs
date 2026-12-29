@@ -266,7 +266,7 @@ public partial class NoteWindow
         {
             var screen = PenScreenPoint(sample);
             _inkEraser?.AddPoint(Ink.PointFromScreen(screen));
-            _highlighterEraser?.AddPoint(Highlighter.PointFromScreen(screen));
+            AddHighlighterEraserPoint(Highlighter.PointFromScreen(screen));
         }
     }
 

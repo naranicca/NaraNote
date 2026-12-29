@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Forms;
 using System.Windows.Interop;
@@ -10,6 +11,7 @@ using NaraNote.Core.Models;
 using NaraNote.Core.Services;
 using NaraNote.Core.Utilities;
 using NaraNote.Infrastructure.Logging;
+using NaraNote.Infrastructure.Persistence;
 using Application = System.Windows.Application;
 
 namespace NaraNote.App.Services;
@@ -64,25 +66,45 @@ public sealed class AppController : IDisposable
         {
             var path = Encoding.UTF8.GetString(Convert.FromBase64String(command[5..]));
             if (string.IsNullOrWhiteSpace(path)) return;
-            OpenFileInNewNote(path);
+            _ = OpenFileInNewNoteAsync(path);
         }
         catch (FormatException ex) { _logger.Error("SingleInstance", ex); }
     }
-    public void OpenFileInNewNote(string path)
+    public async Task OpenFileInNewNoteAsync(string path)
     {
         if (string.IsNullOrWhiteSpace(path)) return;
-        var width = Math.Max(220, State.Settings.FileParameterNoteWidth);
-        var height = Math.Max(160, State.Settings.FileParameterNoteHeight);
-        var note = AppStateFactory.CreateNote(State.Settings, 0, 0);
-        note.Width = width;
-        note.Height = height;
+        var isPackage = string.Equals(Path.GetExtension(path), ".naranote", StringComparison.OrdinalIgnoreCase);
+        NoteData note;
+        if (isPackage)
+        {
+            // A package opened from Windows may also have a live source note.
+            var id = Guid.NewGuid();
+            try
+            {
+                note = await new NoteDocumentExporter().ImportAsync(path, NoteAssetDirectory(id));
+                if (_isExiting) return;
+                note.Id = id;
+                note.ExportFilePath = Path.GetFullPath(path);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or NotSupportedException or JsonException)
+            {
+                _logger.Error("OpenDocument", ex);
+                System.Windows.MessageBox.Show(UiText.Get("OpenFileError"), "NaraNote");
+                return;
+            }
+        }
+        else note = AppStateFactory.CreateNote(State.Settings, 0, 0);
+        note.Width = Math.Max(220, State.Settings.FileParameterNoteWidth);
+        note.Height = Math.Max(160, State.Settings.FileParameterNoteHeight);
         note.IsFileParameterNote = true;
         PlaceFileParameterNoteCentered(note);
         State.Notes.Add(note);
         Show(note, center: true);
         ScheduleSave();
-        if (_windows.TryGetValue(note.Id, out var window)) window.OpenDroppedFile(path);
+        if (!isPackage && _windows.TryGetValue(note.Id, out var window)) window.OpenDroppedFile(path);
     }
+    internal static string NoteAssetDirectory(Guid id) =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NaraNote", "external-cache", id.ToString("N"));
     public void RememberFileParameterNoteSize(NoteData note)
     {
         if (!note.IsFileParameterNote) return;

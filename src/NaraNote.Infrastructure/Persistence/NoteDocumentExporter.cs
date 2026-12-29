@@ -25,6 +25,7 @@ public sealed class NoteDocumentExporter
         {
             Id = manifest.NoteId == Guid.Empty ? Guid.NewGuid() : manifest.NoteId,
             Text = manifest.Text,
+            TextHighlights = manifest.TextHighlights,
             SyntaxLanguage = manifest.SyntaxLanguage,
             IsSyntaxLanguageExplicit = manifest.IsSyntaxLanguageExplicit,
             HasBackgroundClock = manifest.HasBackgroundClock,
@@ -46,7 +47,12 @@ public sealed class NoteDocumentExporter
                     note.Elements.Add(new FileAttachmentElement { Id = element.Id, ZIndex = element.ZIndex, X = element.X, Y = element.Y, Width = element.Width, Height = element.Height, DisplayName = element.DisplayName ?? "", OriginalFilePath = await ExtractAssetAsync(archive, element, assetDirectory, cancellationToken) ?? element.SourcePath ?? "" });
                     break;
                 case "ink":
-                    note.Elements.Add(new InkStrokeElement { Id = element.Id, ZIndex = element.ZIndex, Color = element.Color ?? "#FF222222", Thickness = element.Thickness, Points = element.Points ?? [] });
+                    note.Elements.Add(new InkStrokeElement
+                    {
+                        Id = element.Id, ZIndex = element.ZIndex, Color = element.Color ?? "#FF222222",
+                        Thickness = element.Thickness, Points = element.Points ?? [],
+                        IsHighlighter = element.IsHighlighter, HighlighterTipHeight = element.HighlighterTipHeight
+                    });
                     break;
             }
         }
@@ -135,6 +141,7 @@ public sealed class NoteDocumentExporter
     private static NoteDocumentManifest CreateManifest(NoteData note) => new()
     {
         NoteId = note.Id, Text = note.Text, SyntaxLanguage = note.SyntaxLanguage, IsSyntaxLanguageExplicit = note.IsSyntaxLanguageExplicit,
+        TextHighlights = note.TextHighlights,
         HasBackgroundClock = note.HasBackgroundClock,
         Width = note.Width, Height = note.Height, Color = note.Color,
         FontFamily = note.FontFamily, FontSize = note.FontSize, LastModifiedUtc = note.LastModifiedUtc,
@@ -142,7 +149,11 @@ public sealed class NoteDocumentExporter
         {
             ImageElement image => new NoteDocumentElement { Type = "image", Id = image.Id, ZIndex = image.ZIndex, X = image.X, Y = image.Y, Width = image.Width, Height = image.Height, Caption = image.Caption, SourcePath = image.StoredFilePath },
             FileAttachmentElement file => new NoteDocumentElement { Type = "attachment", Id = file.Id, ZIndex = file.ZIndex, X = file.X, Y = file.Y, Width = file.Width, Height = file.Height, DisplayName = file.DisplayName, SourcePath = file.OriginalFilePath },
-            InkStrokeElement ink => new NoteDocumentElement { Type = "ink", Id = ink.Id, ZIndex = ink.ZIndex, Color = ink.Color, Thickness = ink.Thickness, Points = ink.Points },
+            InkStrokeElement ink => new NoteDocumentElement
+            {
+                Type = "ink", Id = ink.Id, ZIndex = ink.ZIndex, Color = ink.Color, Thickness = ink.Thickness, Points = ink.Points,
+                IsHighlighter = ink.IsHighlighter, HighlighterTipHeight = ink.HighlighterTipHeight
+            },
             _ => throw new NotSupportedException($"지원하지 않는 노트 요소입니다: {element.GetType().Name}")
         }).ToList()
     };
@@ -158,6 +169,7 @@ public sealed class NoteDocumentExporter
         public int FormatVersion { get; set; } = 1;
         public Guid NoteId { get; set; }
         public string Text { get; set; } = "";
+        public List<TextHighlightData> TextHighlights { get; set; } = [];
         public string SyntaxLanguage { get; set; } = "PlainText";
         public bool IsSyntaxLanguageExplicit { get; set; }
         public bool HasBackgroundClock { get; set; }
@@ -185,6 +197,8 @@ public sealed class NoteDocumentExporter
         public string? SourcePath { get; set; }
         public string? Color { get; set; }
         public double Thickness { get; set; }
+        public bool IsHighlighter { get; set; }
+        public double HighlighterTipHeight { get; set; }
         public List<InkPointData>? Points { get; set; }
     }
 }

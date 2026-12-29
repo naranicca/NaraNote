@@ -183,7 +183,9 @@ public partial class NoteWindow : Window
         Left = note.Left; Top = note.Top; Width = note.Width; Height = note.Height; Topmost = note.IsAlwaysOnTop;
         ApplyPenSettings();
         InitializeToolbar();
-        Editor.Text = note.Text; ApplyAppearance(); RestoreElements(); BuildContextMenu(); RefreshReminderMenu();
+        Editor.Text = note.Text;
+        _textHighlights = new(Editor.TextArea.TextView, note, _history);
+        ApplyAppearance(); RestoreElements(); BuildContextMenu(); RefreshReminderMenu();
         UpdateBackgroundClock();
         AddHandler(Mouse.PreviewMouseDownEvent, new MouseButtonEventHandler(Reminder_PreviewMouseDown), true);
         AddHandler(Stylus.PreviewStylusDownEvent, new StylusDownEventHandler(Reminder_PreviewStylusDown), true);
@@ -1042,7 +1044,11 @@ public partial class NoteWindow : Window
     };
     private void Editor_TextChanged(object? sender, EventArgs e)
     {
-        if (!_loading) _vm.Text = Editor.Text;
+        if (!_loading)
+        {
+            _textHighlights.SaveRanges();
+            _vm.Text = Editor.Text;
+        }
         UpdateInkScrollSpacer();
         RefreshSearchResults();
         UpdateBackgroundClockOpacity();
@@ -1295,7 +1301,7 @@ public partial class NoteWindow : Window
         else if (ctrl && Ink.EditingMode == InkCanvasEditingMode.Ink && (e.Key == Key.Add || e.Key == Key.OemPlus)) { ChangePenThickness(1); e.Handled = true; }
         else if (ctrl && Ink.EditingMode == InkCanvasEditingMode.Ink && (e.Key == Key.Subtract || e.Key == Key.OemMinus)) { ChangePenThickness(-1); e.Handled = true; }
         else if (ctrl && Ink.EditingMode == InkCanvasEditingMode.Ink && (e.Key == Key.D0 || e.Key == Key.NumPad0)) { SetPenThickness(DefaultPenThickness); e.Handled = true; }
-        else if (ctrl && e.Key == Key.Z && (_selectedElement is not null || Ink.EditingMode != InkCanvasEditingMode.None || Highlighter.EditingMode != InkCanvasEditingMode.None)) { _history.Undo(); RestoreElements(); RestoreInk(); _vm.Touch(); e.Handled = true; }
+        else if (ctrl && !shift && e.Key == Key.Z && (_selectedElement is not null || Ink.EditingMode != InkCanvasEditingMode.None || Highlighter.EditingMode != InkCanvasEditingMode.None)) { _history.Undo(); RestoreElements(); RestoreInk(); _vm.Touch(); e.Handled = true; }
         else if (ctrl && (e.Key == Key.Y || (e.Key == Key.Z && Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))) && (_selectedElement is not null || Ink.EditingMode != InkCanvasEditingMode.None || Highlighter.EditingMode != InkCanvasEditingMode.None)) { _history.Redo(); RestoreElements(); RestoreInk(); _vm.Touch(); e.Handled = true; }
         else if (e.Key == Key.Delete && _selectedElement is not null) { DeleteElement(_selectedElement); e.Handled = true; }
         else if (e.Key == Key.Escape) ClearObjectSelection();
@@ -1341,7 +1347,7 @@ public partial class NoteWindow : Window
     private void SwitchToEraserMode()
     {
         ResetSurfaceInkInput();
-        if (Ink.Strokes.Count == 0 && Highlighter.Strokes.Count == 0) return;
+        if (!HasInk) return;
         StopTextScrollInertia();
         ClearObjectSelection();
         Ink.IsHitTestVisible = true; Ink.EditingMode = InkCanvasEditingMode.EraseByStroke;
@@ -1984,7 +1990,15 @@ public partial class NoteWindow : Window
         _vm.Touch();
     }
     private void Highlighter_StrokeCollected(object sender, InkCanvasStrokeCollectedEventArgs e)
-        => ProcessHighlighterStroke(e.Stroke);
+    {
+        if (TryAppendTextHighlight(e.Stroke.StylusPoints))
+        {
+            Highlighter.Strokes.Remove(e.Stroke);
+            FinishTextHighlight(discard: false);
+            return;
+        }
+        ProcessHighlighterStroke(e.Stroke);
+    }
     private void ProcessHighlighterStroke(Stroke stroke)
     {
         var now = Environment.TickCount64;
@@ -2187,7 +2201,7 @@ public partial class NoteWindow : Window
         var erase = new MenuItem { Header = UiText.Get("EraserMode"), IsCheckable = true, InputGestureText = "F8" };
         void UpdateToolModeMenu()
         {
-            var hasInk = Ink.Strokes.Count > 0 || Highlighter.Strokes.Count > 0;
+            var hasInk = HasInk;
             if (!hasInk && (Ink.EditingMode == InkCanvasEditingMode.EraseByStroke || Highlighter.EditingMode == InkCanvasEditingMode.EraseByStroke))
             {
                 Ink.EditingMode = InkCanvasEditingMode.None; Ink.IsHitTestVisible = false;
@@ -2386,7 +2400,7 @@ public partial class NoteWindow : Window
             CommitImeComposition();
             await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Input);
             var snapshot = CreateExportSnapshot();
-            var rich = snapshot.Elements.Count > 0;
+            var rich = snapshot.Elements.Count > 0 || snapshot.TextHighlights.Count > 0;
             var preferPackage = rich || snapshot.HasBackgroundClock;
             var path = _note.ExportFilePath;
             var showDialog = saveAs || string.IsNullOrWhiteSpace(path);
@@ -2462,7 +2476,7 @@ public partial class NoteWindow : Window
         return new NoteData
         {
             Id = _note.Id, Width = Width, Height = Height, Color = _note.Color, FontFamily = _note.FontFamily,
-            FontSize = _note.FontSize, Text = Editor.Text, SyntaxLanguage = _note.SyntaxLanguage,
+            FontSize = _note.FontSize, Text = Editor.Text, TextHighlights = [.. _note.TextHighlights], SyntaxLanguage = _note.SyntaxLanguage,
             IsSyntaxLanguageExplicit = _note.IsSyntaxLanguageExplicit, HasBackgroundClock = _note.HasBackgroundClock,
             LastModifiedUtc = DateTimeOffset.UtcNow, Elements = elements
         };
@@ -2535,7 +2549,7 @@ public partial class NoteWindow : Window
                 UiText.Get(_note.IsExportDirty ? "ExternalChangedDirty" : "ExternalChanged"),
                 "NaraNote", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.Yes);
             if (answer != MessageBoxResult.Yes) return;
-            var assetDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NaraNote", "external-cache", _note.Id.ToString("N"));
+            var assetDirectory = AppController.NoteAssetDirectory(_note.Id);
             var imported = await _documentExporter.ImportAsync(path, assetDirectory);
             _loading = true;
             try
@@ -2553,6 +2567,9 @@ public partial class NoteWindow : Window
                     _note.Elements.AddRange(imported.Elements);
                 }
                 Editor.Text = _note.Text;
+                _history.Clear();
+                _textHighlights.Load(imported.TextHighlights);
+                RestoreInk();
                 _note.IsExportDirty = false;
                 _note.LastModifiedUtc = DateTimeOffset.UtcNow;
                 RestoreElements();

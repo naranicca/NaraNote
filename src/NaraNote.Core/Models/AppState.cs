@@ -47,6 +47,7 @@ public sealed class NoteData
     public string FontFamily { get; set; } = "Segoe UI";
     public double FontSize { get; set; } = 16;
     public string Text { get; set; } = "";
+    public List<TextHighlightData> TextHighlights { get; set; } = [];
     public string SyntaxLanguage { get; set; } = "Auto";
     public bool IsSyntaxLanguageExplicit { get; set; }
     public string? ExportFilePath { get; set; }
@@ -139,4 +140,6 @@ public sealed class InkStrokeElement : NoteElement
 }
 
 public readonly record struct InkPointData(double X, double Y, float Pressure = 0.5f, long TimestampMs = 0);
+public sealed record TextHighlightData(string Color, HighlightRange[] Ranges);
+public readonly record struct HighlightRange(int Start, int Length);
 public readonly record struct RectData(double X, double Y, double Width, double Height);

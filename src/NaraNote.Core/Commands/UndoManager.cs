@@ -8,6 +8,7 @@ public sealed class UndoManager(int capacity = 150)
     private readonly Stack<IUndoableCommand> _redo = new();
     public bool CanUndo => _undo.Count > 0;
     public bool CanRedo => _redo.Count > 0;
+    public void Clear() { _undo.Clear(); _redo.Clear(); }
     public void Execute(IUndoableCommand command) { command.Execute(); _undo.Push(command); _redo.Clear(); Trim(); }
     public void Undo() { if (!_undo.TryPop(out var c)) return; c.Undo(); _redo.Push(c); }
     public void Redo() { if (!_redo.TryPop(out var c)) return; c.Execute(); _undo.Push(c); }

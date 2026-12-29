@@ -40,7 +40,7 @@ public partial class App : System.Windows.Application
         {
             var filePath = Path.GetFullPath(initialFile);
             _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle,
-                new Action(() => Controller.OpenFileInNewNote(filePath)));
+                new Action(() => _ = Controller.OpenFileInNewNoteAsync(filePath)));
         }
         logger.Info("Startup", "Initial note windows created.");
         if (Controller.State.Settings.CheckForUpdatesAutomatically)
